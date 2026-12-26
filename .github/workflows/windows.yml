@@ -1,0 +1,111 @@
+# Bygger, testar och paketerar WL Cue för Windows.
+# Körs vid varje push till main och för hand under fliken Actions.
+# Vid push till main läggs zip-filen upp som releasen "latest", så att den alltid går att ladda ner.
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: msys2 {0}
+    env:
+      PYTHONUTF8: 1
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: git
+          pacboy: clang:p cmake:p ninja:p pkgconf:p python:p ffmpeg:p sdl2-compat:p mesa:p
+      - name: Bygg
+        run: |
+          cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-win
+      - name: Testa visningsmodellen
+        run: ctest --test-dir build-win --output-on-failure
+      - name: Bygg transcodern (för testfiler i alla codecs)
+        run: |
+          git clone --depth 1 https://github.com/babyrave95-byte/widelane-codec-source.git codec
+          cmake -S codec -B codec-build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build codec-build --target wlc-transcode
+      - name: Testfiler
+        run: |
+          mkdir -p prov/in prov/media
+          ffmpeg -v error -f lavfi -i testsrc2=s=1920x1080:r=50:d=4 -f lavfi -i sine=440:r=48000:d=4 -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le -c:a pcm_s24le "prov/in/Åska på ön.mov"
+          for c in wlc1 wlc2 prores4444 prores422 hap hapalpha h264; do codec-build/wlc-transcode.exe $c prov/media "prov/in/Åska på ön.mov"; done
+          ffmpeg -v error -f lavfi -i sine=220:r=44100:d=3 -ac 2 prov/media/ton.wav
+          ffmpeg -v error -f lavfi -i testsrc=s=800x600 -frames:v 1 prov/media/bild.png
+          ls -l prov/media
+          python tests/make_selftest.py prov/media prov/selftest.wlcue
+      - name: Självtest med alla codecs (Mesa, OpenGL i mjukvara)
+        run: |
+          mkdir -p prov/app && cp "build-win/WL Cue.exe" prov/app/
+          # Programmets DLL-filer och Mesa för att rita utan grafikkort. Mesa följer bara med här i testet.
+          ldd "prov/app/WL Cue.exe" | grep -o '/clang64/bin/[^ ]*\.dll' | sort -u | xargs -I{} cp {} prov/app/
+          cp "$MINGW_PREFIX"/bin/{opengl32,libgallium_wgl}.dll prov/app/
+          ldd prov/app/opengl32.dll prov/app/libgallium_wgl.dll | grep -o '/clang64/bin/[^ ]*\.dll' | sort -u | xargs -I{} cp {} prov/app/
+          cp "$MINGW_PREFIX"/bin/SDL3.dll prov/app/ 2>/dev/null || true
+          GALLIUM_DRIVER=llvmpipe "prov/app/WL Cue.exe" --selftest prov/selftest.wlcue --seconds 40 --shot prov/utgang.ppm | tee prov/selftest.txt
+          grep -q "result 0" prov/selftest.txt
+      - name: Paketera
+        run: python scripts/package_windows.py build-win
+      - name: Testa det paketerade programmet utan byggverktyg
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\Windows\System32;C:\Windows"
+          $bad = 0
+          # Paketet får aldrig innehålla mjukvarugrafik: då skulle processorn rita i stället för grafikkortet.
+          $soft = Get-ChildItem build-win\paket -Recurse -Include opengl32.dll, libgallium*.dll, vulkan_lvp.dll
+          if ($soft) { "FAIL, mjukvarugrafik i paketet: $($soft.FullName)"; $bad++ }
+          # Maskinen saknar grafikkort, så rätt svar är rutan om OpenGL. Saknas en DLL avslutas programmet direkt i stället.
+          $p = Start-Process "build-win\paket\WL Cue\WL Cue.exe" -PassThru
+          Start-Sleep 8
+          $p.Refresh()
+          if ($p.HasExited) { "FAIL, programmet avslutades, kod $($p.ExitCode)"; $bad++ }
+          else { "Paketet startar: ruta '$($p.MainWindowTitle)'"; $p.Kill() }
+          # Samma paket med Mesa bredvid: hela gränssnittet ska öppna en arbetsfil.
+          Copy-Item -Recurse "build-win\paket\WL Cue" prov\paket
+          Copy-Item prov\app\opengl32.dll, prov\app\libgallium_wgl.dll prov\paket\
+          Get-ChildItem prov\app\*.dll | Where-Object { -not (Test-Path ("prov\paket\" + $_.Name)) } | Copy-Item -Destination prov\paket\
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          $p = Start-Process "prov\paket\WL Cue.exe" -ArgumentList "--selftest", "`"$PWD\prov\paket\Examples\Welcome.wlcue`"", "--seconds", "6", "--shot", "`"$PWD\prov\exempel.ppm`"" -PassThru -Wait -RedirectStandardOutput prov\exempel.txt
+          Get-Content prov\exempel.txt
+          if ($p.ExitCode -ne 0) { "FAIL, exemplet gav kod $($p.ExitCode)"; $bad++ }
+          if ($bad) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prov
+          path: |
+            prov/*.txt
+            prov/*.ppm
+            prov/selftest.wlcue
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WL-Cue-Windows-x64
+          path: build-win/paket/*.zip
+          compression-level: 0
+          retention-days: 30
+      - name: Lägg upp som release "latest"
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag 2>$null
+          $notes = "Senaste bygget från main ($(git rev-parse --short HEAD)). Packa upp hela mappen och starta WL Cue.exe."
+          $zip = Get-Item build-win/paket/WL-Cue-*-win-x64.zip
+          gh release create latest $zip.FullName --title "WL Cue (senaste bygget)" --notes $notes --prerelease --target $env:GITHUB_SHA

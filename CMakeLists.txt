@@ -1,0 +1,188 @@
+cmake_minimum_required(VERSION 3.16)
+# Versionen står bara här. Programmet, .exe-filens egenskaper och zip-filens namn hämtar den härifrån,
+# och paketeringen stannar om website/info.json har en annan version.
+project(WLCue VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(POLICY CMP0169)
+    cmake_policy(SET CMP0169 OLD)
+endif()
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
+
+if(MSVC)
+    add_compile_options(/O2 /arch:AVX2 /utf-8)
+elseif(WIN32)
+    # x86-64-v3 = AVX2, samma krav som WLC Player.
+    add_compile_options(-O2 -march=x86-64-v3)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES UNICODE _UNICODE)
+else()
+    add_compile_options(-O2)
+endif()
+
+include(FetchContent)
+
+# Codec-koden: samma som WLC Player och WLC Batch Transcoder, från det öppna källkodsrepot.
+# Låst till en viss version så att bygget alltid blir likadant. Byt WLCUE_CODEC_TAG för att uppdatera.
+set(WLCUE_CODEC_TAG "6afa24aaa8cb7717e5aaa7e4124782d05e7bf104" CACHE STRING "Version av widelane-codec-source")
+set(WLCUE_CODEC_DIR "" CACHE PATH "Lokal kopia av codec-koden i stället för att hämta den")
+if(WLCUE_CODEC_DIR)
+    set(codec_SOURCE_DIR "${WLCUE_CODEC_DIR}")
+else()
+    FetchContent_Declare(codec
+        GIT_REPOSITORY https://github.com/babyrave95-byte/widelane-codec-source.git
+        GIT_TAG        ${WLCUE_CODEC_TAG})
+    FetchContent_GetProperties(codec)
+    if(NOT codec_POPULATED)
+        FetchContent_Populate(codec)
+    endif()
+endif()
+
+FetchContent_Declare(lz4
+    GIT_REPOSITORY https://github.com/lz4/lz4.git
+    GIT_TAG        v1.10.0
+    SOURCE_SUBDIR  build/cmake)
+set(LZ4_BUILD_CLI OFF CACHE BOOL "" FORCE)
+set(LZ4_BUILD_LEGACY_LZ4C OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(lz4)
+
+FetchContent_Declare(bc7enc
+    GIT_REPOSITORY https://github.com/richgel999/bc7enc_rdo.git
+    GIT_TAG        b9438627eef73a1157e84201b6fa6eb2ffd6d9f0)
+FetchContent_GetProperties(bc7enc)
+if(NOT bc7enc_POPULATED)
+    FetchContent_Populate(bc7enc)
+endif()
+
+set(IMGUI_DIR "${CMAKE_BINARY_DIR}/_deps/imgui-src")
+FetchContent_Declare(imgui
+    GIT_REPOSITORY https://github.com/ocornut/imgui.git
+    GIT_TAG        v1.91.5
+    SOURCE_DIR     "${IMGUI_DIR}")
+FetchContent_GetProperties(imgui)
+if(NOT imgui_POPULATED)
+    FetchContent_Populate(imgui)
+endif()
+
+FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+    URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
+FetchContent_GetProperties(json)
+if(NOT json_POPULATED)
+    FetchContent_Populate(json)
+endif()
+
+find_package(Threads REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libswscale libswresample libavutil)
+pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
+
+# Codec-biblioteket: bara avkodningen behövs.
+add_library(wlcue-codec STATIC
+    ${codec_SOURCE_DIR}/src/wlc1.cpp
+    ${codec_SOURCE_DIR}/src/notchlc.cpp
+    ${codec_SOURCE_DIR}/src/wlc_color.cpp
+    ${codec_SOURCE_DIR}/src/wlc_codec.cpp
+    ${codec_SOURCE_DIR}/wlc2_core_work/src/wlc2_format.cpp
+    ${codec_SOURCE_DIR}/wlc2_core_work/src/wlc2_stream.cpp
+    ${codec_SOURCE_DIR}/wlc2_core_work/src/wlc2_predict.cpp
+    ${bc7enc_SOURCE_DIR}/bc7decomp.cpp)
+target_include_directories(wlcue-codec PUBLIC
+    ${codec_SOURCE_DIR}/include
+    ${codec_SOURCE_DIR}/wlc2_core_work/include
+    ${bc7enc_SOURCE_DIR})
+target_compile_definitions(wlcue-codec PUBLIC WLC2_ENABLE_LZ4)
+target_link_libraries(wlcue-codec PUBLIC lz4_static Threads::Threads PkgConfig::FFMPEG)
+
+# Själva programmet
+add_executable(wlcue
+    src/main.cpp
+    src/app.cpp
+    src/media/video_source.cpp
+    src/media/audio_source.cpp
+    src/media/probe.cpp
+    src/audio/mixer.cpp
+    src/io/ndi.cpp
+    src/io/decklink.cpp
+    src/render/gpu.cpp
+    src/render/text_raster.cpp
+    src/render/outputs.cpp
+    src/show/cue.cpp
+    src/show/workspace.cpp
+    src/show/engine.cpp
+    src/ui/ui.cpp
+    src/ui/theme.cpp
+    src/ui/logo.cpp
+    src/ui/dialogs.cpp
+    src/perf/perf_monitor.cpp
+    ${IMGUI_DIR}/imgui.cpp
+    ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMGUI_DIR}/imgui_widgets.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
+target_include_directories(wlcue PRIVATE
+    src
+    third_party/ndi
+    third_party/decklink
+    ${IMGUI_DIR}
+    ${IMGUI_DIR}/backends
+    ${json_SOURCE_DIR}/include)
+target_link_libraries(wlcue PRIVATE wlcue-codec PkgConfig::FFMPEG PkgConfig::SDL2)
+target_compile_definitions(wlcue PRIVATE WLCUE_VERSION="${PROJECT_VERSION}")
+
+set_target_properties(wlcue PROPERTIES
+    OUTPUT_NAME "WL Cue"
+    WIN32_EXECUTABLE TRUE)
+
+if(WIN32)
+    enable_language(RC)
+    configure_file(resources/windows/wlcue.rc.in "${CMAKE_BINARY_DIR}/wlcue.rc" @ONLY)
+    target_sources(wlcue PRIVATE "${CMAKE_BINARY_DIR}/wlcue.rc")
+    target_link_libraries(wlcue PRIVATE opengl32 ole32 oleaut32 uuid shell32 comdlg32 pdh psapi dxgi winmm)
+    if(TARGET SDL2::SDL2main)
+        target_link_libraries(wlcue PRIVATE SDL2::SDL2main)
+    endif()
+elseif(APPLE)
+    target_link_libraries(wlcue PRIVATE "-framework OpenGL")
+else()
+    target_link_libraries(wlcue PRIVATE GL ${CMAKE_DL_LIBS})
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(wlcue PRIVATE third_party/decklink/linux/DeckLinkAPIDispatch.cpp)
+    endif()
+endif()
+
+add_custom_command(TARGET wlcue POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/resources/wlcue-logo.png" "$<TARGET_FILE_DIR:wlcue>/wlcue-logo.png")
+
+# Test av visningsmodellen (cuer, sparning, GO-logik) utan grafik och ljudkort.
+add_executable(wlcue-model-test
+    tests/model_test.cpp
+    src/show/cue.cpp
+    src/show/workspace.cpp)
+target_include_directories(wlcue-model-test PRIVATE src ${json_SOURCE_DIR}/include)
+enable_testing()
+add_test(NAME wlcue-model-test COMMAND wlcue-model-test)
+
+# Test av NDI och DeckLink. DeckLink körs mot ett låtsat kort (bara Linux), NDI hoppas över om runtimen inte finns.
+add_executable(wlcue-io-test tests/io_test.cpp src/io/ndi.cpp src/io/decklink.cpp)
+target_include_directories(wlcue-io-test PRIVATE src third_party/ndi third_party/decklink)
+target_link_libraries(wlcue-io-test PRIVATE wlcue-codec PkgConfig::FFMPEG ${CMAKE_DL_LIBS})
+if(WIN32)
+    target_link_libraries(wlcue-io-test PRIVATE ole32 oleaut32 uuid)
+endif()
+add_test(NAME wlcue-audio-tap-test COMMAND wlcue-io-test tap)
+add_test(NAME wlcue-ndi-test COMMAND wlcue-io-test ndi)
+set_tests_properties(wlcue-ndi-test PROPERTIES SKIP_RETURN_CODE 77)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_sources(wlcue-io-test PRIVATE third_party/decklink/linux/DeckLinkAPIDispatch.cpp)
+    add_library(fake-decklink SHARED tests/fake_decklink.cpp)
+    target_include_directories(fake-decklink PRIVATE third_party/decklink)
+    set_target_properties(fake-decklink PROPERTIES OUTPUT_NAME DeckLinkAPI LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fake-decklink")
+    add_dependencies(wlcue-io-test fake-decklink)
+    add_test(NAME wlcue-decklink-test COMMAND wlcue-io-test decklink)
+    set_tests_properties(wlcue-decklink-test PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/fake-decklink")
+endif()

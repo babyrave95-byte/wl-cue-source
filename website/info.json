@@ -1,0 +1,58 @@
+{
+  "name": "WL Cue",
+  "description": "Free cue player for shows on Windows. Plays video, audio, images and text from a cue list, with several screens, NDI and DeckLink.",
+  "icon": { "file": "wlcue.png", "width": 600, "height": 450 },
+  "intro": "A cue player for shows and events. Build a list of video, audio, images and text, and press GO.",
+  "versions": [
+    { "version": "0.1.0", "date": "2026-12-26", "news": [
+      "First public version",
+      "Send and receive NDI®, and send key and fill through Blackmagic DeckLink cards"
+    ] }
+  ],
+  "downloads": [
+    { "label": "Download for Windows", "detail": "64-bit", "size": "54 MB", "file": "WL-Cue-{version}-win-x64.zip" }
+  ],
+  "requirements": "Free and open source. Version {version}.\nNeeds Windows 10 or later, a processor with AVX2 and a graphics driver with OpenGL 3.2.",
+  "sections": [
+    { "title": "What it does", "content": [
+      { "list": [
+        "Cues for video, audio, images, text, fades, stops, groups, waits and notes",
+        "Waiting times, auto-continue and auto-follow between cues",
+        "Several screens, with layers, transparency, position, scale and rotation for each cue",
+        "The next cue is loaded in advance, so GO starts it at once",
+        "A performance panel that shows dropped frames and the load on the computer",
+        "The show file and its media can be moved to another computer in one folder"
+      ] }
+    ] },
+    { "title": "Formats", "content": [
+      "Plays WLC1, WLC2, ProRes 422 and 4444, HAP, H.264, H.265 and NotchLC, with transparency where the format has it. Also common image and audio files such as PNG, JPEG, WAV, MP3, AIFF and FLAC.",
+      "You can make WLC1 files with [WLC Batch Transcoder](https://utilities.widelane.se/wlc#transcoder)."
+    ] },
+    { "title": "NDI and DeckLink", "content": [
+      { "list": [
+        "Send any output as NDI®, with sound and transparency, and use NDI sources as cues. Needs the free NDI Tools or NDI Runtime from [ndi.video](https://ndi.video).",
+        "Send any output through a Blackmagic DeckLink or UltraStudio card, as fill only or as key and fill. Needs Desktop Video 12 or later from Blackmagic."
+      ] }
+    ] },
+    { "title": "Keys", "content": [
+      { "table": [
+        ["Key", "What it does"],
+        ["Space", "GO"],
+        ["Esc", "Fade out and stop everything. Press twice to stop at once"],
+        ["P", "Pause or continue everything"],
+        ["Up and Down", "Move standby to another cue"],
+        ["Ctrl+L", "Turn the outputs on the screens on or off"],
+        ["Ctrl+Shift+P", "Show the performance panel"]
+      ] }
+    ] }
+  ],
+  "help": [
+    { "steps": [
+      "Right-click the downloaded file and choose Extract All.",
+      "Open the folder and start WL Cue.exe. It needs the other files in the folder.",
+      "If a blue warning appears, click More info and then Run anyway. It appears because the app is not registered with Microsoft."
+    ] },
+    "The program is new and has not been tested on a computer with a real graphics card, or with a real DeckLink card. Try it before you use it in a show."
+  ],
+  "footer": "Free software under the GNU GPL, version 3 or later. [Source code](https://github.com/babyrave95-byte/wl-cue-source)\nNDI® is a registered trademark of Vizrt NDI AB. [ndi.video](https://ndi.video)"
+}

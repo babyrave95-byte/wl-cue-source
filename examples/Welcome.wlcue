@@ -1,0 +1,25 @@
+{
+  "format": "wlcue",
+  "version": 1,
+  "outputs": [
+    {"name": "Stage", "display": 1, "width": 1920, "height": 1080, "fullscreen": true, "enabled": true, "background": [0, 0, 0]}
+  ],
+  "settings": {"audio_device": "", "master_db": 0, "panic_fade": 1.0, "vsync": true},
+  "cues": [
+    {"id": 1, "type": "memo", "number": "", "name": "Welcome to WL Cue. Drag your own media files into the list.", "armed": true,
+     "notes": "Space = GO, Esc = stop all. Turn on 'Live on screens' to open the outputs on their screens.",
+     "pre_wait": 0, "post_wait": 0, "continue": "none"},
+    {"id": 2, "type": "text", "number": "1", "name": "Title", "armed": true, "pre_wait": 0, "post_wait": 0, "continue": "none",
+     "output": 0, "layer": 10, "opacity": 1.0, "fit": "fit", "scale": 1.0, "pos": [0, 0], "rotation": 0, "fade_in": 1.5, "duration": 0,
+     "text": "Good evening!", "font": "", "font_size": 140, "text_align": 1,
+     "text_color": [1, 1, 1, 1], "text_background": [0, 0, 0, 0]},
+    {"id": 3, "type": "text", "number": "2", "name": "Subtitle", "armed": true, "pre_wait": 0.5, "post_wait": 0, "continue": "none",
+     "output": 0, "layer": 11, "opacity": 1.0, "fit": "fit", "scale": 1.0, "pos": [0, -180], "rotation": 0, "fade_in": 1.0, "duration": 0,
+     "text": "The show starts in a moment", "font": "", "font_size": 60, "text_align": 1,
+     "text_color": [0.98, 0.70, 0.22, 1], "text_background": [0, 0, 0, 0]},
+    {"id": 4, "type": "fade", "number": "3", "name": "Fade out the title", "armed": true, "pre_wait": 0, "post_wait": 0, "continue": "auto-continue",
+     "target": 2, "fade_time": 2.0, "curve": "s-curve", "fade_level": true, "target_level_db": -60, "fade_opacity": true, "target_opacity": 0, "stop_when_done": true},
+    {"id": 5, "type": "stop", "number": "4", "name": "Stop the subtitle", "armed": true, "pre_wait": 1.0, "post_wait": 0, "continue": "none",
+     "target": 3, "fade_time": 2.0, "stop_mode": "target"}
+  ]
+}

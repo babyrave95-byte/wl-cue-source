@@ -1,0 +1,86 @@
+#pragma once
+// Grafikkortets del: laddar upp bilder (WLC1 avkodas här), och ritar lager med färgkonvertering, opacitet och placering.
+#include "render/gl_api.h"
+#include "media/frame.h"
+#include <vector>
+
+namespace render {
+
+// En kopiering till grafikkortets minne (en mappad buffert). Kan göras i vilken tråd som helst.
+struct UploadCopy {
+    void* dst = nullptr;
+    const void* src = nullptr;
+    size_t size = 0;
+};
+
+// En bild på grafikkortet. En per spelande bild-cue.
+struct Picture {
+    GLuint tex[4] = {0, 0, 0, 0};
+    int spec[4][3] = {};
+    GLuint upload_buf[4][3] = {};
+    GLsizeiptr upload_cap[4][3] = {};    // allokerad storlek per buffert (växer bara)
+    GLuint wlc1_buf[3] = {}, wlc1_tex[3][2] = {};
+    GLsizeiptr wlc1_cap[3] = {};
+    GLsync fence[3] = {};                // grafikkortet är klart med buffertarna i den här omgången
+    unsigned turn = 0;
+    // Mellan begin_upload och end_upload
+    unsigned pending_turn = 0;
+    bool pending = false, pending_mapped[4] = {}, pending_fresh[4] = {};
+    // Beskrivning av det som ligger i texturerna
+    int width = 0, height = 0;
+    media::PictureKind kind = media::PictureKind::RGBA;
+    int depth = 8;
+    bool has_alpha = false, premultiplied = false, full_range = false, chroma_left = false;
+    AVColorSpace matrix = AVCOL_SPC_BT709;
+    int planes = 0;
+    bool valid = false;
+    uint64_t upload_bytes = 0;           // totalt uppladdat (för prestandarutan)
+
+    // Uppladdning i två steg, så att flera lager kan kopieras parallellt:
+    // begin_upload (OpenGL-tråden) mappar buffertarna och lägger kopieringarna i 'copies',
+    // kopieringarna görs (i vilken tråd som helst), sedan end_upload (OpenGL-tråden) som avkodar till texturerna.
+    // Bilden 'f' måste leva tills end_upload har körts.
+    void begin_upload(const media::VideoFrame& f, std::vector<UploadCopy>& copies);
+    void end_upload(const media::VideoFrame& f);
+    void upload(const media::VideoFrame& f);   // båda stegen direkt
+    // RGBA-bild från processorn (text).
+    void upload_rgba(const uint8_t* rgba, int w, int h);
+    void release();
+};
+
+struct Quad {
+    float x = 0, y = 0, w = 0, h = 0;    // i målets pixlar, origo uppe till vänster
+    float opacity = 1.0f;
+    float rotation = 0.0f;               // grader
+    bool flip_y = false;
+};
+
+class Painter {
+public:
+    bool init();
+    void shutdown();
+    // Ritar bilden i målet som är bundet just nu (storlek target_w x target_h).
+    void draw(const Picture& p, const Quad& q, int target_w, int target_h);
+    // Ritar en fylld rektangel (bakgrund, testbild).
+    void fill(float x, float y, float w, float h, const float rgba[4], int target_w, int target_h);
+    // Ett bildmål (en utgång) som går att rita i och visa i gränssnittet.
+    struct Target { GLuint fbo = 0, tex = 0; int w = 0, h = 0; };
+    void ensure_target(Target& t, int w, int h);
+    void free_target(Target& t);
+    // Ritar 'src' över hela det bundna målet, redo att läsas tillbaka med översta raden först.
+    // straight = dela bort alfa ur färgen (utgången är förmultiplicerad).
+    void draw_for_readback(const Target& src, int w, int h, bool straight);
+    GLuint white() const { return white_; }
+
+private:
+    GLuint copy_prog_ = 0;
+    GLint u_straight_ = -1;
+    GLuint prog_ = 0, vao_ = 0, vbo_ = 0, white_ = 0;
+    GLint u_mode_ = -1, u_alpha_ = -1, u_scale_ = -1, u_shift_ = -1, u_range_ = -1, u_k_ = -1, u_opacity_ = -1, u_color_ = -1, u_premult_ = -1;
+};
+
+// WLC1-avkodaren på grafikkortet, delad av alla bilder.
+GLuint wlc1_program();
+GLuint compile_program(const char* vs, const char* fs);
+
+}
