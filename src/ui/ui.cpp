@@ -957,9 +957,214 @@ void draw_outputs_window(App& app) {
     ImGui::End();
 }
 
+// En nätverkslänk: vem som får ansluta, porten och adressen att skriva in i det andra programmet.
+// Hör till datorn, inte till arbetsfilen. Därför utan ångra och utan "osparat".
+template <class Link, class Config>
+bool draw_link(Link& link, Config c, const char* label, const char* help, int clients, const std::string& error) {
+    const char* names[] = {"Off", "This computer only", "The whole network"};
+    int access = int(c.access);
+    ImGui::PushID(label);
+    label_column(label);
+    ImGui::SetNextItemWidth(220);
+    if (ImGui::Combo("##access", &access, names, 3)) { c.access = control::Access(access); link.set_config(c); }
+    tooltip(help);
+    if (c.access == control::Access::Off) { ImGui::PopID(); return false; }
+    label_column("Port");
+    ImGui::SetNextItemWidth(120);
+    static int port = 0;
+    static ImGuiID typing = 0;           // rutan som man skriver i just nu
+    const ImGuiID id = ImGui::GetID("##port");
+    int value = typing == id ? port : c.port;
+    ImGui::InputInt("##port", &value, 0);
+    if (ImGui::IsItemActive()) { typing = id; port = value; }
+    else if (typing == id) typing = 0;
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        c.port = std::clamp(value, 1, 65535);
+        if (c.port != link.config().port) link.set_config(c);
+    }
+    ImGui::PopID();
+    if (!error.empty()) { ImGui::TextColored(color::danger, "%s", error.c_str()); return false; }
+    if (clients > 0) ImGui::TextColored(color::running, "%d connected", clients);
+    else ImGui::TextDisabled("Nothing is connected");
+    return true;
+}
+
+// Adresserna kan ändras medan rutan är öppen, men behöver inte läsas varje bildruta.
+const char* address_of(control::Access access) {
+    static std::string where;
+    static double read_at = -100;
+    if (access == control::Access::ThisComputer) return "127.0.0.1";
+    if (ImGui::GetTime() - read_at > 5) {
+        read_at = ImGui::GetTime();
+        where.clear();
+        for (const auto& a : control::local_addresses()) where += (where.empty() ? "" : ", ") + a;
+    }
+    return where.empty() ? "no network" : where.c_str();
+}
+
+void draw_companion_settings(App& app) {
+    ImGui::SeparatorText("Bitfocus Companion");
+    if (draw_link(app.remote, app.remote.config(), "Control from", "There is no password. Use The whole network only on a network you trust.",
+                  app.remote.server().clients(), app.remote.server().error()))
+        ImGui::TextDisabled("Address for Companion: %s", address_of(app.remote.config().access));
+}
+
+void draw_countdown_settings(App& app) {
+    ImGui::SeparatorText("WL Timer countdown");
+    if (draw_link(app.countdown, app.countdown.config(), "Show time left to", "WL Timer can read the time left of the cues, but never start or stop them. There is no password.",
+                  app.countdown.clients(), app.countdown.error()))
+        ImGui::TextDisabled("In WL Timer, open Preferences > QLab and enter:\nComputer %s, port %d, no passcode",
+                            address_of(app.countdown.config().access), app.countdown.config().port);
+}
+
+// ---------- konvertering till WLC1 ----------
+
+std::string about_time(double s) {
+    if (s < 10) return "a few seconds";
+    if (s < 55) return "about " + std::to_string(int(std::ceil(s / 5) * 5)) + " s";
+    const int m = int(std::ceil(s / 60));
+    if (m < 60) return "about " + std::to_string(m) + " min";
+    return "about " + std::to_string(m / 60) + " h " + std::to_string(m % 60) + " min";
+}
+
+std::string file_size(double bytes) {
+    char s[32];
+    if (bytes >= 1e9) std::snprintf(s, sizeof s, "%.1f GB", bytes / 1e9);
+    else std::snprintf(s, sizeof s, "%.0f MB", std::max(1.0, bytes / 1e6));
+    return s;
+}
+
+// Aldrig en spärrande ruta: visningen ska gå att köra medan frågan är uppe och medan filer konverteras.
+void draw_convert_window(App& app) {
+    using convert::State;
+    if (!app.convert_window) return;
+    const auto items = app.converter.items();
+    if (items.empty()) { app.convert_window = false; return; }
+    int asking = 0, waiting = 0, finished = 0;
+    double seconds = 0, bytes = 0, before = 0;      // before: det som redan står i kön
+    bool all_known = true, unknown = false;
+    for (const auto& i : items) {
+        if (i.state == State::Asking) {
+            ++asking;
+            unknown = unknown || i.unknown;
+            all_known = all_known && i.seconds >= 0;
+            seconds += std::max(0.0, i.seconds);
+            bytes += std::max(0.0, i.bytes);
+        } else if (i.state == State::Queued || i.state == State::Running) { ++waiting; before += std::max(0.0, i.seconds); }
+        else ++finished;
+    }
+    const float s = app.ui_scale;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(680 * s, 0));
+    if (ImGui::Begin("Convert to WLC1", &app.convert_window, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+        if (asking) {
+            ImGui::Text("Convert %s to WLC1?", asking == 1 ? "this video" : (std::to_string(asking) + " videos").c_str());
+            ImGui::TextDisabled("WLC1 is decoded on the graphics card, so it plays with less load on the computer.");
+            ImGui::TextDisabled("The new file is saved next to the original, and the original is kept.");
+            ImGui::Spacing();
+        }
+        const float line = ImGui::GetFrameHeightWithSpacing();
+        const float h = std::min(float(items.size()) + 1.2f, 9.0f) * line;
+        if (ImGui::BeginTable("files", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH, ImVec2(0, h))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 210 * s);
+            ImGui::TableSetupColumn("New size", ImGuiTableColumnFlags_WidthFixed, 80 * s);
+            ImGui::TableSetupColumn("##stop", ImGuiTableColumnFlags_WidthFixed, 60 * s);
+            ImGui::TableHeadersRow();
+            for (const auto& i : items) {
+                ImGui::TableNextRow();
+                ImGui::PushID(int(i.id));
+                ImGui::TableSetColumnIndex(0);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(media::utf8_filename(i.input).c_str());
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s, %d x %d", i.input.c_str(), i.codec.c_str(), i.width, i.height);
+                ImGui::TableSetColumnIndex(1);
+                const std::string time = i.seconds >= 0 ? about_time(i.seconds) : i.unknown ? "unknown" : "measuring…";
+                switch (i.state) {
+                    case State::Asking: ImGui::TextUnformatted(time.c_str()); break;
+                    case State::Queued: ImGui::TextDisabled("waiting, %s", time.c_str()); break;
+                    case State::Running: {
+                        const std::string label = std::to_string(int(i.fraction * 100)) + "%" + (i.seconds >= 0 ? ", " + time + " left" : "");
+                        ImGui::ProgressBar(float(i.fraction), ImVec2(-1, 0), label.c_str());
+                        break;
+                    }
+                    case State::Done:
+                        ImGui::TextColored(color::running, "done");
+                        if (!i.message.empty()) { ImGui::SameLine(); ImGui::TextDisabled("(note)"); tooltip(i.message.c_str()); }
+                        break;
+                    case State::Failed:
+                        ImGui::TextColored(color::danger, "failed, original kept");
+                        tooltip(i.message.c_str());
+                        break;
+                    case State::Canceled: ImGui::TextDisabled("canceled, original kept"); break;
+                }
+                ImGui::TableSetColumnIndex(2);
+                if (i.bytes > 0 && i.state != State::Failed && i.state != State::Canceled) ImGui::TextUnformatted(file_size(i.bytes).c_str());
+                ImGui::TableSetColumnIndex(3);
+                if ((i.state == State::Queued || i.state == State::Running) && ImGui::SmallButton("Cancel")) app.converter.cancel(i.id);
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+        if (asking) {
+            const char* levels[] = {"Compact (smallest)", "Standard", "High", "Master (largest)"};
+            int q = app.converter.quality() - 1;
+            label_column("Quality");
+            ImGui::SetNextItemWidth(220);
+            if (ImGui::Combo("##quality", &q, levels, 4)) { app.converter.set_quality(q + 1); app.save_convert_settings(); }
+            if (all_known) {
+                ImGui::Text("Total: %s, %s", about_time(seconds).c_str(), file_size(bytes).c_str());
+                if (waiting) { ImGui::SameLine(); ImGui::TextDisabled("after the files already waiting (%s)", about_time(before).c_str()); }
+            } else ImGui::TextDisabled("%s", unknown ? "The time could not be measured for every file." : "Measuring how fast this computer converts…");
+            // Kontrolleras sällan: frågan går till disken.
+            static double free = -1, checked = -100;
+            if (ImGui::GetTime() - checked > 2) {
+                checked = ImGui::GetTime();
+                for (const auto& i : items) if (i.state == State::Asking) { free = convert::Converter::free_space(i.input); break; }
+            }
+            if (free >= 0 && bytes > free) ImGui::TextColored(color::danger, "Not enough space on the disk: %s free", file_size(free).c_str());
+            bool ask = app.ask_convert;
+            if (ImGui::Checkbox("Ask when I add videos", &ask)) { app.ask_convert = ask; app.save_convert_settings(); }
+            tooltip("You can turn this on again in Window > Settings.");
+            ImGui::Spacing();
+            if (ImGui::Button("Convert", ImVec2(130 * s, 0))) app.converter.accept();
+            ImGui::SameLine();
+            if (ImGui::Button("Keep originals", ImVec2(130 * s, 0))) app.converter.decline();
+        } else {
+            if (waiting) ImGui::TextDisabled("You can keep working. Each cue changes to the new file when it is ready.");
+            if (ImGui::Button(waiting ? "Hide" : "Close", ImVec2(130 * s, 0))) app.convert_window = false;
+            if (waiting) {
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel all", ImVec2(130 * s, 0))) app.converter.cancel_all();
+            }
+        }
+    }
+    ImGui::End();
+    // Stängd ruta med en obesvarad fråga: samma som att behålla originalen.
+    if (!app.convert_window) {
+        app.converter.decline();
+        app.converter.clear_finished();
+    }
+}
+
+void draw_convert_quit(App& app) {
+    if (app.confirm_convert_quit) { ImGui::OpenPopup("Conversion running"); app.confirm_convert_quit = false; }
+    if (ImGui::BeginPopupModal("Conversion running", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Videos are still being converted. If you quit now, the unfinished ones are lost.");
+        ImGui::TextUnformatted("The originals are kept.");
+        ImGui::Spacing();
+        if (ImGui::Button("Keep converting", ImVec2(150, 0))) ImGui::CloseCurrentPopup();
+        ImGui::SameLine();
+        if (ImGui::Button("Quit", ImVec2(110, 0))) { ImGui::CloseCurrentPopup(); app.running = false; }
+        ImGui::EndPopup();
+    }
+}
+
 void draw_settings_window(App& app) {
     if (!app.settings_window) return;
-    ImGui::SetNextWindowSize(ImVec2(520 * app.ui_scale, 300 * app.ui_scale), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(520 * app.ui_scale, 710 * app.ui_scale), ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Settings", &app.settings_window)) {
         EditScope e(app);
         ImGui::SeparatorText("Audio");
@@ -992,7 +1197,10 @@ void draw_settings_window(App& app) {
         ImGui::SetNextItemWidth(160);
         if (ImGui::DragFloat("##gi", &gi, 0.01f, 0.0f, 2.0f, "%.2f s")) app.engine->min_go_interval = gi;
         tooltip("A second GO within this time is ignored (double press protection).");
+        draw_companion_settings(app);
+        draw_countdown_settings(app);
         ImGui::SeparatorText("Video");
+        if (ImGui::Checkbox("Ask to convert to WLC1 when I add videos", &app.ask_convert)) app.save_convert_settings();
         e.track(ImGui::Checkbox("Wait for the screen refresh (vsync)", &app.ws.settings.vsync));
         ImGui::TextDisabled("GPU: %s", app.gl_renderer.c_str());
         ImGui::TextDisabled("OpenGL %s", app.gl_version.c_str());
@@ -1138,6 +1346,23 @@ void draw_status_bar(App& app, float h) {
         app.ws.for_each([&](const CuePtr&, int) { ++n; });
         ImGui::TextDisabled("%d cues  ·  %d output(s)", n, int(app.ws.outputs.size()));
     }
+    // Konverteringen syns även när rutan är gömd.
+    if (!app.convert_window) {
+        int left = 0, failed = 0;
+        double percent = 0;
+        for (const auto& i : app.converter.items()) {
+            if (i.state == convert::State::Queued || i.state == convert::State::Running) ++left;
+            if (i.state == convert::State::Running) percent = i.fraction * 100;
+            if (i.state == convert::State::Failed) ++failed;
+        }
+        if (left || failed) {
+            ImGui::SameLine(0, 24 * app.ui_scale);
+            char label[96];
+            if (left) std::snprintf(label, sizeof label, "Converting %.0f%%, %d left###conv", percent, left);
+            else std::snprintf(label, sizeof label, "%d conversion(s) failed###conv", failed);
+            if (ImGui::SmallButton(label)) app.convert_window = true;
+        }
+    }
     // Prestandaknappen längst ner till höger
     const perf::Snapshot& s = app.perf.snap;
     char label[96];
@@ -1162,7 +1387,10 @@ void request_discard(App& app, App::AfterDiscard what) {
     else if (what == App::AfterDiscard::Open) {
         const auto f = open_files("Open workspace", FileFilter::Workspace, false);
         if (!f.empty()) app.open_workspace(f[0]);
-    } else if (what == App::AfterDiscard::Quit) app.running = false;
+    } else if (what == App::AfterDiscard::Quit) {
+        if (app.converter.busy()) app.confirm_convert_quit = true;
+        else app.running = false;
+    }
 }
 
 void draw_menu(App& app) {
@@ -1219,6 +1447,7 @@ void draw_menu(App& app) {
     if (ImGui::BeginMenu("Window")) {
         ImGui::MenuItem("Outputs…", nullptr, &app.outputs_window);
         ImGui::MenuItem("Settings…", nullptr, &app.settings_window);
+        if (ImGui::MenuItem("Conversions…", nullptr, app.convert_window, !app.converter.items().empty())) app.convert_window = true;
         ImGui::MenuItem("Performance", "Ctrl+Shift+P", &app.perf_open);
         ImGui::Separator();
         ImGui::MenuItem("About WL Cue", nullptr, &app.about_window);
@@ -1319,6 +1548,8 @@ void draw(App& app) {
 
     draw_outputs_window(app);
     draw_settings_window(app);
+    draw_convert_window(app);
+    draw_convert_quit(app);
     draw_about(app);
     draw_perf(app, corner);
     draw_confirm(app);

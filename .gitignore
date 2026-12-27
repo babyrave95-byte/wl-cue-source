@@ -1,4 +1,7 @@
 build/
+node_modules/
+*.tgz
+companion-module/pkg/
 build-*/
 *.ppm
 .DS_Store

@@ -1,4 +1,6 @@
 #include "app.h"
+#include "computer_settings.h"
+#include "convert/process.h"
 #include "media/probe.h"
 #include "render/gl_api.h"
 #include "ui/dialogs.h"
@@ -35,12 +37,19 @@ void App::update_title() {
 }
 
 bool App::init(int argc, char** argv) {
+    std::vector<std::string> media_files;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--selftest" && i + 1 < argc) selftest_workspace = argv[++i];
         else if (a == "--seconds" && i + 1 < argc) selftest_seconds = std::atof(argv[++i]);
         else if (a == "--shot" && i + 1 < argc) selftest_shot = argv[++i];
-        else if (!a.empty() && a[0] != '-') ws.path = a;
+        else if (a == "--control-port" && i + 1 < argc) control_port = std::atoi(argv[++i]);
+        else if (a == "--countdown-port" && i + 1 < argc) countdown_port = std::atoi(argv[++i]);
+        else if (!a.empty() && a[0] != '-') {
+            // Filmer som släpps på programikonen läggs till i en ny visning.
+            if (media::guess_kind_from_extension(a) != media::FileKind::Unknown) media_files.push_back(a);
+            else ws.path = a;
+        }
     }
     av_log_set_level(AV_LOG_ERROR);
 #if defined(_WIN32)
@@ -84,7 +93,7 @@ bool App::init(int argc, char** argv) {
     if (const char* v = reinterpret_cast<const char*>(glGetString(GL_VERSION))) gl_version = v;
     perf.snap.gpu_name = gl_renderer;
     perf.snap.gl_version = gl_version;
-    SDL_GL_SetSwapInterval(1);
+    presenter = std::make_unique<render::WindowPresenter>();
 
     float ddpi = 96.0f;
     if (SDL_GetDisplayDPI(0, &ddpi, nullptr, nullptr) == 0 && ddpi > 0) ui_scale = std::clamp(ddpi / 96.0f, 1.0f, 3.0f);
@@ -131,10 +140,22 @@ bool App::init(int argc, char** argv) {
     }
     if (!ws.cues.empty()) engine->set_playhead(ws.cues.front()->id);
     update_title();
+    if (selftest_workspace.empty() || control_port > 0) remote.init(control_port);
+    if (selftest_workspace.empty() || countdown_port > 0) countdown.init(countdown_port);
+    if (selftest_workspace.empty()) {
+        const auto j = load_computer_settings("convert.json");
+        if (j.contains("ask") && j["ask"].is_boolean()) ask_convert = j["ask"];
+        if (j.contains("quality") && j["quality"].is_number_integer()) converter.set_quality(j["quality"]);
+        converter.start(convert::own_program());
+        add_files(media_files);
+    }
     return true;
 }
 
 void App::shutdown() {
+    converter.stop();
+    remote.stop();
+    countdown.stop();
     engine.reset();
     outputs.shutdown();
     mixer.close();
@@ -142,6 +163,7 @@ void App::shutdown() {
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
+    presenter.reset();
     if (ctx) SDL_GL_DeleteContext(ctx);
     if (window) SDL_DestroyWindow(window);
     SDL_Quit();
@@ -201,6 +223,8 @@ void App::do_redo() {
 void App::new_workspace() {
     engine->stop_all(0);
     ws = show::Workspace{};
+    ++show_serial;
+    converter.decline();
     undo.clear();
     redo.clear();
     selected = 0;
@@ -217,6 +241,8 @@ void App::open_workspace(const std::string& path) {
     }
     engine->stop_all(0);
     ws = std::move(next);
+    ++show_serial;
+    converter.decline();
     undo.clear();
     redo.clear();
     selected = 0;
@@ -301,8 +327,53 @@ void App::add_files(const std::vector<std::string>& files) {
         const size_t dot = name.rfind('.');
         c->name = dot != std::string::npos && dot > 0 ? name.substr(0, dot) : name;
         insert_after_selection(*this, c);
+        // WLC1 och HAP avkodas redan på grafikkortet. Allt annat går lättare som WLC1.
+        if (ask_convert && type == show::CueType::Video && info.error.empty() && info.codec != "WLC1" && info.codec != "HAP") {
+            convert::Item item;
+            item.input = f;
+            item.codec = info.codec;
+            item.width = info.width;
+            item.height = info.height;
+            item.fps = info.fps;
+            item.duration = info.duration;
+            item.cues = {c->id};
+            item.show = show_serial;
+            if (!convert_window) converter.clear_finished();
+            converter.ask(item);
+            convert_window = true;
+        }
     }
     engine->prepare_around_playhead();
+}
+
+void App::open_paths(const std::vector<std::string>& paths) {
+    std::vector<std::string> media_files;
+    for (const auto& f : paths) {
+        if (f.size() > 6 && f.substr(f.size() - 6) == ".wlcue") { open_workspace(f); return; }
+        media_files.push_back(f);
+    }
+    add_files(media_files);
+}
+
+void App::take_converted() {
+    for (const auto& item : converter.collect()) {
+        const std::string name = media::utf8_filename(item.output);
+        // Har cuen fått en annan fil under tiden, eller är en annan visning öppen, rörs ingenting.
+        std::vector<show::CuePtr> cues;
+        if (item.show == show_serial)
+            ws.for_each([&](const show::CuePtr& c, int) {
+                if (c->file == item.input && std::find(item.cues.begin(), item.cues.end(), c->id) != item.cues.end()) cues.push_back(c);
+            });
+        if (cues.empty()) { set_status("Converted " + name + ". No cue was changed"); continue; }
+        checkpoint();
+        for (auto& c : cues) c->file = item.output;       // det som spelar just nu fortsätter med originalet
+        engine->prepare_around_playhead();
+        set_status("Converted. The cue now plays " + name);
+    }
+}
+
+void App::save_convert_settings() {
+    save_computer_settings("convert.json", {{"ask", ask_convert}, {"quality", converter.quality()}});
 }
 
 void App::delete_selected() {
@@ -367,6 +438,7 @@ void App::run() {
     while (running) {
         const auto frame_start = Clock::now();
         SDL_Event e;
+        std::vector<std::string> dropped_files;             // flera filer på en gång blir en ändring och en fråga
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_WINDOWEVENT && outputs.owns_window(e.window.windowID)) {
                 if (e.window.event == SDL_WINDOWEVENT_CLOSE) outputs.on_window_closed(e.window.windowID);
@@ -387,19 +459,22 @@ void App::run() {
             if (e.type == SDL_QUIT || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE && e.window.windowID == SDL_GetWindowID(window))) {
                 quit_requested = true;
             } else if (e.type == SDL_DROPFILE && e.drop.file) {
-                const std::string f = e.drop.file;
+                dropped_files.push_back(e.drop.file);
                 SDL_free(e.drop.file);
-                if (f.size() > 6 && f.substr(f.size() - 6) == ".wlcue") open_workspace(f);
-                else add_files({f});
             }
         }
+        if (!dropped_files.empty()) open_paths(dropped_files);
+        take_converted();
         if (quit_requested) {
             quit_requested = false;
             if (ws.dirty && selftest_workspace.empty()) { confirm_discard = true; after_discard = AfterDiscard::Quit; }
+            else if (converter.busy()) confirm_convert_quit = true;
             else running = false;
         }
 
+        remote.update(*this);
         engine->update();
+        countdown.update(*this);
 
         // Självtest: GO direkt, sedan alla cuer i tur och ordning varannan sekund.
         if (!selftest_workspace.empty()) {
@@ -420,14 +495,14 @@ void App::run() {
         ImGui::Render();
         int dw = 0, dh = 0;
         SDL_GL_GetDrawableSize(window, &dw, &dh);
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, presenter->begin(window, dw, dh));
         glViewport(0, 0, dw, dh);
         glClearColor(0.075f, 0.082f, 0.094f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         // Kontrollfönstret väntar på skärmen bara när ingen utgång gör det.
         const bool paced = outputs.paced();
-        SDL_GL_SetSwapInterval(paced || (outputs.open_windows() > 0 && ws.settings.vsync) ? 0 : 1);
+        const bool wait = !(paced || (outputs.open_windows() > 0 && ws.settings.vsync));
         if (!running && !selftest_shot.empty()) {
             // Självtestet: spara även kontrollfönstret, för att granska gränssnittet.
             std::vector<uint8_t> px(size_t(dw) * dh * 3);
@@ -439,7 +514,7 @@ void App::run() {
                 std::fclose(f);
             }
         }
-        SDL_GL_SwapWindow(window);
+        presenter->end(window, wait);
         if (paced) outputs.pace();
 
         // Prestanda

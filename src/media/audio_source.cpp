@@ -300,6 +300,11 @@ bool AudioSource::open(const std::string& path, int track, std::string& error) {
 
 int AudioSource::tracks() const { return int(d_->tracks.size()); }
 
+double AudioSource::lap_length() const {
+    const double end = d_->out > d_->in ? (d_->duration > 0 ? std::min(d_->out, d_->duration) : d_->out) : d_->duration;
+    return std::max(0.0, end - d_->in);
+}
+
 void AudioSource::set_range(double in, double out, int loops) {
     d_->in = std::max(0.0, in);
     d_->out = out;

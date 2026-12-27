@@ -21,6 +21,7 @@ double Instance::action_length() const {
         case CueType::Video: {
             double lap = 0;
             if (video) lap = video->lap_length();
+            else if (audio_src) lap = audio_src->lap_length();
             else if (c.out > c.in) lap = c.out - c.in;
             if (lap <= 0 || c.loops == 0) return -1;
             return lap * c.loops;

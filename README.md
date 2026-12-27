@@ -37,6 +37,10 @@ Programmet är inte signerat, så Windows kan visa en blå varningsruta första 
 - **Förberedelse:** cuen i standby och nästa öppnas och börjar avkodas i förväg, så att GO startar direkt.
 - **Prestandarutan:** knappen längst ner till höger (eller Ctrl+Shift+P) visar bildfrekvens, bildtider, tappade bilder,
   diskläsning, data till grafikkortet, processor, grafikkortets belastning och minne, arbetsminne och ljudets avbrott.
+- **Konvertering till WLC1:** när du drar in en film som inte redan är WLC1 eller HAP frågar WL Cue om den ska konverteras, och visar hur lång tid
+  det tar och hur stor filen blir. Tiden mäts på din dator med början av filmen. Se nedan.
+- **Nedräkning i WL Timer:** WL Timer kan visa hur lång tid som är kvar av cuen. Se nedan.
+- **Companion:** styr WL Cue från en Stream Deck med vår egen modul. Se nedan.
 - **Ångra** (Ctrl+Z), **spara** (Ctrl+S). Arbetsfilen (`.wlcue`) är läsbar JSON. Mediefiler i samma mapp sparas med relativa sökvägar,
   så att hela mappen kan flyttas till en annan dator.
 
@@ -62,6 +66,40 @@ Kräver ett Blackmagic DeckLink- eller UltraStudio-kort och Blackmagics *Desktop
 - **Premultiplied** eller **Straight** fill måste stämma med mixerns inställning. Fel val syns som mörk eller ljus kant runt mjuka kanter.
 - Bilden är 8 bitar per färg. I sammanflätade format (1080i50) skickas hela bilder, 25 per sekund.
 
+## Konvertering till WLC1
+
+WLC1 avkodas på grafikkortet och spelar därför med mindre belastning på datorn. Motorn är samma som i WLC Batch Transcoder.
+
+- Cuen går att spela med originalet hela tiden. När den nya filen är klar byter cuen till den. Spelar cuen just då fortsätter den med originalet.
+- Den nya filen läggs bredvid originalet (`film_wlc1.mov`). Originalet ändras aldrig, och ingen befintlig fil skrivs över.
+- Konverteringen körs som ett eget program med lägre prioritet, så att uppspelningen går först. Starta ändå helst inte en konvertering under en föreställning.
+- **Window > Conversions** visar kön. Frågan stängs av och slås på i **Window > Settings**.
+
+## Nedräkning i WL Timer
+
+WL Cue svarar på samma frågor som QLab 5, så WL Timer (0.2.0 eller senare) behöver inte ändras.
+
+1. Körs WL Timer på en annan dator: öppna **Window > Settings** i WL Cue och välj **The whole network** under *WL Timer countdown*.
+2. Öppna **Preferences > QLab** i WL Timer och skriv in adressen och porten som WL Cue visar (porten är 53000). Lämna koden tom.
+3. Slå på **On stage** i QLab-rutan.
+
+- WL Timer följer video- och ljud-cuer från början. Stillbilder och NDI med bestämd längd räknas som video. Cuer i oändlig slinga räknas inte ner.
+- Länken kan bara läsas. Den kan inte starta, stoppa eller ändra något. Den har inget lösenord.
+
+## Companion och Stream Deck
+
+WL Cue har en egen modul för [Bitfocus Companion](https://bitfocus.io/companion) (4.0 eller senare): GO, standby, stopp, paus, tid kvar,
+ljudnivå, utgångar och en knapp för varje cue. Knapparna visar vad som spelar.
+
+1. Öppna Companion på datorn där Companion körs. Gå till **Modules › Import module package** och välj `widelane-wlcue-1.0.0.tgz`. Packa inte upp den.
+2. Körs Companion på en annan dator: öppna **Window > Settings** i WL Cue och välj **The whole network** under *Bitfocus Companion*. Från början får bara samma dator styra.
+3. Lägg till **Widelane: WL Cue** under **Connections** och skriv in adressen och porten som WL Cue visar (porten är 4873).
+4. Dra ut knappar från **Buttons › Presets › WL Cue**.
+
+- Länken har inget lösenord. Välj *The whole network* bara på ett nätverk du litar på.
+- Cue-knapparna följer cuens **nummer**. Numrerar du om cuerna startar knappen den cue som nu har numret.
+- Inställningen hör till datorn och ändras inte när du öppnar en annan arbetsfil.
+
 ## Kortkommandon
 
 | Tangent | Gör |
@@ -85,7 +123,7 @@ Codec-koden hämtas från `widelane-codec-source` vid bygget, låst till en viss
 På Linux (för utveckling):
 
 ```bash
-sudo apt install cmake ninja-build pkg-config libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libsdl2-dev
+sudo apt install cmake ninja-build pkg-config libavformat-dev libavcodec-dev libswscale-dev libswresample-dev libsdl2-dev   # FFmpeg 8 eller senare
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
@@ -95,6 +133,12 @@ skriver mätvärden varje sekund och avslutar med kod 0 om allt spelade utan fel
 `ctest --test-dir build` kör även DeckLink-koden mot ett låtsat kort (Linux) och NDI mot den riktiga runtimen om den finns
 (`NDI_RUNTIME_DIR_V6` pekar ut mappen).
 `tests/make_selftest.py <mapp> <ut.wlcue>` gör en sådan arbetsfil av en mapp med testfiler.
+
+`wlcue-convert-test "WL Cue" <film> <tom mapp>` testar konverteringen. `WLCUE_APP=<programmet> node --test tests/countdown.test.js` testar
+nedräkningen, och med `WLTIMER_SRC=<wl-timer>/src/main` även mot WL Timers egen kod.
+
+Companion-modulen ligger i `companion-module/`: `npm install`, `npm test`, `npm run package`.
+`WLCUE_APP=<programmet> node --test test/app.test.js` startar WL Cue och styr det med modulens egen kod.
 
 ## Licens
 

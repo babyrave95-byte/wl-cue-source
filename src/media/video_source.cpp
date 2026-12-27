@@ -477,6 +477,21 @@ struct VideoSource::Impl {
         }
     }
 
+    // Till filens första bild. En vanlig sökning dit kan misslyckas eller hamna på en senare bild som inte går att avkoda
+    // utan den första: i MP4 med två bilder på samma tid först (bl.a. från VLC), och i MPEG-TS.
+    // false = tiden är inte början, eller formatet behöver inget särskilt.
+    bool seek_first(int64_t ts) {
+        const char* name = fmt->iformat ? fmt->iformat->name : "";
+        if (std::strstr(name, "mov")) {
+            const AVIndexEntry* head = avformat_index_get_entry(fmt->streams[stream], 0);
+            return head && head->timestamp != AV_NOPTS_VALUE && ts <= head->timestamp &&
+                   av_seek_frame(fmt, stream, head->timestamp - 1, AVSEEK_FLAG_BACKWARD) >= 0;
+        }
+        const int64_t start = fmt->streams[stream]->start_time;
+        return std::strcmp(name, "mpegts") == 0 && start != AV_NOPTS_VALUE && ts <= start &&
+               av_seek_frame(fmt, stream, 0, AVSEEK_FLAG_BYTE) >= 0;
+    }
+
     void seek_file(double sec) {
         if (is_wlc2) {
             const auto& v = wlc2_video;
@@ -491,7 +506,9 @@ struct VideoSource::Impl {
             wlc1_cursor = it == wlc1_index.begin() ? 0 : size_t(it - wlc1_index.begin()) - 1;
         } else if (fmt) {
             const AVStream* st = fmt->streams[stream];
-            av_seek_frame(fmt, stream, int64_t((sec + start_sec) / av_q2d(st->time_base)), AVSEEK_FLAG_BACKWARD);
+            const int64_t ts = int64_t((sec + start_sec) / av_q2d(st->time_base));
+            if (!seek_first(ts) && av_seek_frame(fmt, stream, ts, AVSEEK_FLAG_BACKWARD) < 0)
+                avformat_seek_file(fmt, stream, INT64_MIN, ts, INT64_MAX, 0);
             if (dec) avcodec_flush_buffers(dec);
             draining = false;
         }
@@ -707,6 +724,10 @@ FramePtr VideoSource::frame_at(double t) {
     {
         std::lock_guard<std::mutex> q(d.queue_mtx);
         while (!d.queue.empty() && d.queue.front()->at <= t + 0.004) {
+            // Klockan följer ljudkortet och hoppar några millisekunder. Går utgången i filmens egen takt (t.ex. bara NDI)
+            // skulle två bilder ibland bli aktuella samtidigt och ibland ingen. Har den andra just blivit aktuell
+            // får den vänta till nästa gång, i stället för att den första hoppas över.
+            if (next && t + 0.004 - d.queue.front()->at < std::min(0.010, next->duration / 2)) break;
             if (next) ++d.dropped;
             next = std::move(d.queue.front());
             d.queue.pop_front();

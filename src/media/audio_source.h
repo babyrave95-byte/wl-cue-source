@@ -21,6 +21,7 @@ public:
     bool open(const std::string& path, int track, std::string& error);
     int tracks() const;
     void set_range(double in, double out, int loops);
+    double lap_length() const;            // ett varvs längd i sekunder efter set_range, 0 = okänd
     void prepare();                       // börjar avkoda så att bufferten är full vid GO
     bool ready() const;
     // Läser upp till 'frames' stereosampel. Returnerar antalet som fanns. Anropas bara av mixern.

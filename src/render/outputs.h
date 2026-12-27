@@ -4,6 +4,7 @@
 #include "io/video_sink.h"
 #include "render/copy_pool.h"
 #include "render/gpu.h"
+#include "render/window_present.h"
 #include "show/engine.h"
 #include <map>
 #include <string>
@@ -51,12 +52,14 @@ public:
 private:
     struct Win {
         SDL_Window* window = nullptr;
+        std::unique_ptr<WindowPresenter> presenter;
         int display = -1, w = 0, h = 0;
         bool fullscreen = false;
         uint64_t frames = 0, last_frames = 0;
         double fps = 0;
         Uint64 last_tick = 0;
     };
+    void close_window(Win& w);
     struct Layer { Picture pic; uint32_t text_hash = 0; uint64_t serial = 0; bool seen = false; };
     // Bilden läses tillbaka från grafikkortet i bakgrunden: tre buffertar i tur och ordning, hämtade när de är klara.
     struct Readback {

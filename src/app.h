@@ -1,6 +1,9 @@
 #pragma once
 // Programmets tillstånd: arbetsfilen, motorn, ljudet, utgångarna och gränssnittets val.
 #include "audio/mixer.h"
+#include "control/countdown.h"
+#include "control/remote.h"
+#include "convert/converter.h"
 #include "perf/perf_monitor.h"
 #include "render/outputs.h"
 #include "show/engine.h"
@@ -13,6 +16,7 @@
 struct App {
     SDL_Window* window = nullptr;
     SDL_GLContext ctx = nullptr;
+    std::unique_ptr<render::WindowPresenter> presenter; // visar kontrollfönstret
     float ui_scale = 1.0f;
 
     show::Workspace ws;
@@ -20,6 +24,15 @@ struct App {
     std::unique_ptr<show::Engine> engine;
     render::Outputs outputs;
     perf::Monitor perf;
+    control::Remote remote;              // länken till Companion
+    control::Countdown countdown;        // nedräkningen till WL TIMER
+    int countdown_port = 0;              // --countdown-port: samma sak för den
+    convert::Converter converter;        // konvertering till WLC1 i bakgrunden
+    bool ask_convert = true;             // fråga när filmer läggs till. Hör till datorn.
+    bool convert_window = false;
+    uint64_t show_serial = 1;            // ny siffra för varje visning som öppnas
+    bool confirm_convert_quit = false;   // fråga innan en pågående konvertering avbryts
+    int control_port = 0;                // --control-port: egen port i tester, inget sparas
 
     uint32_t selected = 0;               // cuen som visas i inspektören
     std::vector<std::string> undo, redo; // ögonblicksbilder av arbetsfilen (JSON)
@@ -47,6 +60,9 @@ struct App {
     bool save_workspace(bool save_as);
     void add_cue(show::CueType type);
     void add_files(const std::vector<std::string>& files);
+    void open_paths(const std::vector<std::string>& paths); // släppta filer: en arbetsfil öppnas, media läggs till
+    void take_converted();               // låt cuerna spela de filer som blivit klara
+    void save_convert_settings();
     void delete_selected();
     void duplicate_selected();
     void group_selected();

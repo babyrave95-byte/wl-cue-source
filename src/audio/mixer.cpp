@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 namespace audio {
@@ -18,8 +19,9 @@ struct Mixer::Impl {
     std::vector<std::shared_ptr<AudioTap>> taps;
     std::atomic<int64_t> rendered{0};    // sampel som mixats
     // Klockan: senaste mixblockets tid och position, så att now() kan räkna mellan blocken.
-    std::atomic<int64_t> stamp_samples{0};
-    std::atomic<int64_t> stamp_ns{0};
+    mutable std::mutex stamp_mtx;        // tid och position måste läsas tillsammans
+    int64_t stamp_samples = 0;
+    int64_t stamp_ns = 0;
     Clock::time_point epoch = Clock::now();
     std::atomic<uint64_t> callbacks{0}, under{0};
     std::atomic<double> load{0};
@@ -27,6 +29,18 @@ struct Mixer::Impl {
     float* master = nullptr;
 
     int64_t ns_now() const { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - epoch).count(); }
+
+    // Ljudkortet hämtar blocken ojämnt, ibland två tätt efter varandra. Tiden jämnas ut, annars hoppar klockan lika mycket
+    // och bilder tappas. Den följer ändå ljudkortets takt, eftersom en del av felet rättas för varje block.
+    void stamp(int frames) {
+        const int64_t t = ns_now();
+        std::lock_guard<std::mutex> lock(stamp_mtx);
+        const int64_t expected = stamp_ns + int64_t(frames) * 1000000000 / RATE;
+        const int64_t error = t - expected;
+        const bool lost = stamp_samples == 0 || std::llabs(error) > 50000000; // början, eller ett avbrott i ljudet
+        stamp_ns = lost ? t : expected + error / 16;
+        stamp_samples = rendered.load();
+    }
 
     void mix(float* out, int frames, float master_gain, std::atomic<float>& pl, std::atomic<float>& pr) {
         const auto t0 = Clock::now();
@@ -84,8 +98,7 @@ struct Mixer::Impl {
         pl = std::max(ml, pl.load() * 0.9f);
         pr = std::max(mr, pr.load() * 0.9f);
         rendered += frames;
-        stamp_samples = rendered.load();
-        stamp_ns = ns_now();
+        stamp(frames);
         ++callbacks;
         const double took = std::chrono::duration<double>(Clock::now() - t0).count();
         load = load * 0.95 + 0.05 * (took / (double(frames) / RATE));
@@ -114,7 +127,10 @@ bool Mixer::open(const std::string& device, std::string& error) {
     if (!d_->dev) { error = std::string("No audio device: ") + SDL_GetError(); return false; }
     d_->buffer = have.samples;
     d_->name = device.empty() ? "System default" : device;
-    d_->stamp_ns = d_->ns_now();
+    {
+        std::lock_guard<std::mutex> lock(d_->stamp_mtx);
+        d_->stamp_ns = d_->ns_now();
+    }
     SDL_PauseAudioDevice(d_->dev, 0);
     return true;
 }
@@ -137,9 +153,15 @@ bool Mixer::has_device() const { return d_->dev != 0; }
 double Mixer::now() const {
     if (!d_->dev) return double(d_->ns_now()) * 1e-9;
     // Sist mixade sampel minus det som ligger i ljudkortets buffert, plus tiden sedan blocket.
-    const double since = double(d_->ns_now() - d_->stamp_ns.load()) * 1e-9;
-    const double heard = double(d_->stamp_samples.load() - 2 * d_->buffer) / RATE + std::min(since, double(d_->buffer) / RATE);
-    return heard;
+    int64_t samples, ns;
+    {
+        std::lock_guard<std::mutex> lock(d_->stamp_mtx);
+        samples = d_->stamp_samples;
+        ns = d_->stamp_ns;
+    }
+    // Ett block kan komma sent. Klockan går vidare så länge, men stannar om ljudet har stannat.
+    const double since = double(d_->ns_now() - ns) * 1e-9;
+    return double(samples - 2 * d_->buffer) / RATE + std::min(since, 2.0 * d_->buffer / RATE);
 }
 
 int64_t Mixer::start_point() const {

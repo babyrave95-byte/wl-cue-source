@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 # Versionen står bara här. Programmet, .exe-filens egenskaper och zip-filens namn hämtar den härifrån,
 # och paketeringen stannar om website/info.json har en annan version.
-project(WLCue VERSION 0.1.0 LANGUAGES C CXX)
+project(WLCue VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -80,7 +80,12 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavformat libavcodec libswscale libswresample libavutil)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET sdl2)
 
-# Codec-biblioteket: bara avkodningen behövs.
+# Konverteringen till WLC1 använder nyheter i swscale. Ubuntu 24.04 har för gammal FFmpeg, se docs/projektanteckningar.md.
+if(FFMPEG_libswscale_VERSION VERSION_LESS 9)
+    message(FATAL_ERROR "FFmpeg 8 or later is needed (libswscale 9, found ${FFMPEG_libswscale_VERSION})")
+endif()
+
+# Codec-biblioteket: avkodningen, som används vid uppspelning.
 add_library(wlcue-codec STATIC
     ${codec_SOURCE_DIR}/src/wlc1.cpp
     ${codec_SOURCE_DIR}/src/notchlc.cpp
@@ -97,6 +102,13 @@ target_include_directories(wlcue-codec PUBLIC
 target_compile_definitions(wlcue-codec PUBLIC WLC2_ENABLE_LZ4)
 target_link_libraries(wlcue-codec PUBLIC lz4_static Threads::Threads PkgConfig::FFMPEG)
 
+# Konverteringen: samma motor som WLC Batch Transcoder.
+add_library(wlcue-transcode STATIC
+    ${codec_SOURCE_DIR}/src/wlc_transcode.cpp
+    ${codec_SOURCE_DIR}/src/wlc_hap.cpp
+    ${bc7enc_SOURCE_DIR}/rgbcx.cpp)
+target_link_libraries(wlcue-transcode PUBLIC wlcue-codec)
+
 # Själva programmet
 add_executable(wlcue
     src/main.cpp
@@ -110,6 +122,7 @@ add_executable(wlcue
     src/render/gpu.cpp
     src/render/text_raster.cpp
     src/render/outputs.cpp
+    src/render/window_present.cpp
     src/show/cue.cpp
     src/show/workspace.cpp
     src/show/engine.cpp
@@ -118,6 +131,12 @@ add_executable(wlcue
     src/ui/logo.cpp
     src/ui/dialogs.cpp
     src/perf/perf_monitor.cpp
+    src/control/control_server.cpp
+    src/control/remote.cpp
+    src/control/countdown.cpp
+    src/convert/converter.cpp
+    src/convert/process.cpp
+    src/convert/worker.cpp
     ${IMGUI_DIR}/imgui.cpp
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_tables.cpp
@@ -131,7 +150,7 @@ target_include_directories(wlcue PRIVATE
     ${IMGUI_DIR}
     ${IMGUI_DIR}/backends
     ${json_SOURCE_DIR}/include)
-target_link_libraries(wlcue PRIVATE wlcue-codec PkgConfig::FFMPEG PkgConfig::SDL2)
+target_link_libraries(wlcue PRIVATE wlcue-codec wlcue-transcode PkgConfig::FFMPEG PkgConfig::SDL2)
 target_compile_definitions(wlcue PRIVATE WLCUE_VERSION="${PROJECT_VERSION}")
 
 set_target_properties(wlcue PROPERTIES
@@ -142,7 +161,7 @@ if(WIN32)
     enable_language(RC)
     configure_file(resources/windows/wlcue.rc.in "${CMAKE_BINARY_DIR}/wlcue.rc" @ONLY)
     target_sources(wlcue PRIVATE "${CMAKE_BINARY_DIR}/wlcue.rc")
-    target_link_libraries(wlcue PRIVATE opengl32 ole32 oleaut32 uuid shell32 comdlg32 pdh psapi dxgi winmm)
+    target_link_libraries(wlcue PRIVATE opengl32 ole32 oleaut32 uuid shell32 comdlg32 pdh psapi dxgi d3d11 winmm ws2_32)
     if(TARGET SDL2::SDL2main)
         target_link_libraries(wlcue PRIVATE SDL2::SDL2main)
     endif()
@@ -185,4 +204,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_dependencies(wlcue-io-test fake-decklink)
     add_test(NAME wlcue-decklink-test COMMAND wlcue-io-test decklink)
     set_tests_properties(wlcue-decklink-test PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${CMAKE_BINARY_DIR}/fake-decklink")
+endif()
+
+# Test av konverteringskön. Kör det riktiga programmet och behöver en film, så det körs för sig:
+#   wlcue-convert-test "WL Cue" <film> <tom mapp>
+add_executable(wlcue-convert-test tests/convert_test.cpp src/convert/converter.cpp src/convert/process.cpp src/media/probe.cpp)
+target_include_directories(wlcue-convert-test PRIVATE src)
+target_link_libraries(wlcue-convert-test PRIVATE wlcue-codec PkgConfig::FFMPEG)
+if(WIN32)
+    enable_language(RC)
+    target_sources(wlcue-convert-test PRIVATE "${codec_SOURCE_DIR}/resources/windows/console.rc")   # åäö i filnamn
 endif()

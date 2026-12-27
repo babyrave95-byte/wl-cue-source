@@ -12,7 +12,30 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  companion:
+    # Companion-modulen: testas och packas. Byggs här och inte på en egen dator, så att inget användarnamn följer med i filen.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: companion-module
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --no-audit --no-fund
+      - run: node --test test/module.test.js
+      - run: npm run package
+      - run: tar tzvf widelane-wlcue-*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: companion-module
+          path: companion-module/widelane-wlcue-*.tgz
+          if-no-files-found: error
+          retention-days: 30
   build:
+    needs: companion
     runs-on: windows-latest
     timeout-minutes: 75
     defaults:
@@ -59,6 +82,26 @@ jobs:
           cp "$MINGW_PREFIX"/bin/SDL3.dll prov/app/ 2>/dev/null || true
           GALLIUM_DRIVER=llvmpipe "prov/app/WL Cue.exe" --selftest prov/selftest.wlcue --seconds 40 --shot prov/utgang.ppm | tee prov/selftest.txt
           grep -q "result 0" prov/selftest.txt
+      - name: Konvertera till WLC1 med programmet självt
+        run: |
+          mkdir -p prov/konvertering
+          build-win/wlcue-convert-test.exe "prov/app/WL Cue.exe" "prov/media/Åska på ön_h264.mp4" prov/konvertering | tee prov/konvertering.txt
+          test "${PIPESTATUS[0]}" = 0
+          rm -r prov/konvertering
+      - name: Nedräkningen till WL TIMER
+        shell: pwsh
+        run: |
+          $env:WLCUE_APP = "$PWD\prov\app\WL Cue.exe"
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          node --test tests/countdown.test.js
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Styr programmet med Companion-modulens egen kod
+        shell: pwsh
+        run: |
+          $env:WLCUE_APP = "$PWD\prov\app\WL Cue.exe"
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          node --test companion-module/test/app.test.js
+          if ($LASTEXITCODE) { exit 1 }
       - name: Paketera
         run: python scripts/package_windows.py build-win
       - name: Testa det paketerade programmet utan byggverktyg
@@ -99,6 +142,10 @@ jobs:
           path: build-win/paket/*.zip
           compression-level: 0
           retention-days: 30
+      - uses: actions/download-artifact@v4
+        with:
+          name: companion-module
+          path: companion
       - name: Lägg upp som release "latest"
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: pwsh
@@ -108,4 +155,5 @@ jobs:
           gh release delete latest --yes --cleanup-tag 2>$null
           $notes = "Senaste bygget från main ($(git rev-parse --short HEAD)). Packa upp hela mappen och starta WL Cue.exe."
           $zip = Get-Item build-win/paket/WL-Cue-*-win-x64.zip
-          gh release create latest $zip.FullName --title "WL Cue (senaste bygget)" --notes $notes --prerelease --target $env:GITHUB_SHA
+          $module = Get-Item companion/widelane-wlcue-*.tgz
+          gh release create latest $zip.FullName $module.FullName --title "WL Cue (senaste bygget)" --notes $notes --prerelease --target $env:GITHUB_SHA

@@ -196,7 +196,7 @@ bool Outputs::read_pixels(size_t o, std::vector<uint8_t>& rgba, int& w, int& h) 
 }
 
 void Outputs::close_windows() {
-    for (auto& w : wins_) if (w.window) SDL_DestroyWindow(w.window);
+    for (auto& w : wins_) close_window(w);
     wins_.clear();
 }
 
@@ -207,7 +207,7 @@ bool Outputs::owns_window(Uint32 id) const {
 
 void Outputs::on_window_closed(Uint32 id) {
     for (auto& w : wins_)
-        if (w.window && SDL_GetWindowID(w.window) == id) { SDL_DestroyWindow(w.window); w.window = nullptr; }
+        if (w.window && SDL_GetWindowID(w.window) == id) close_window(w);
 }
 
 int Outputs::open_windows() const {
@@ -217,6 +217,12 @@ int Outputs::open_windows() const {
 }
 
 double Outputs::output_fps(size_t o) const { return o < wins_.size() ? wins_[o].fps : 0; }
+
+void Outputs::close_window(Win& w) {
+    w.presenter.reset(); // före fönstret, som den visar i
+    if (w.window) SDL_DestroyWindow(w.window);
+    w.window = nullptr;
+}
 
 void Outputs::present(show::Workspace& ws, bool vsync) {
     if (!live_) return;
@@ -232,10 +238,10 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
         const bool on_other_display = out.display < int(disp.size()) && out.display != 0;
         const bool fullscreen = out.fullscreen && on_other_display;
         if (!want) {
-            if (w.window) { SDL_DestroyWindow(w.window); w.window = nullptr; }
+            if (w.window) close_window(w);
             continue;
         }
-        if (w.window && (w.display != d || w.fullscreen != fullscreen)) { SDL_DestroyWindow(w.window); w.window = nullptr; }
+        if (w.window && (w.display != d || w.fullscreen != fullscreen)) close_window(w);
         if (!w.window) {
             const DisplayInfo& di = disp.empty() ? DisplayInfo{0, "", 0, 0, 1280, 720, 60} : disp[size_t(d)];
             Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_ALLOW_HIGHDPI;
@@ -251,6 +257,7 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
             }
             w.window = SDL_CreateWindow(("WL Cue - " + out.name).c_str(), x, y, ww, wh, flags);
             ui::set_window_icon(w.window);
+            w.presenter = std::make_unique<WindowPresenter>();
             w.display = d;
             w.fullscreen = fullscreen;
             if (w.window && fullscreen) SDL_SetWindowAlwaysOnTop(w.window, SDL_TRUE);
@@ -260,12 +267,13 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
         if (!w.window || o >= targets_.size()) continue;
         SDL_GL_MakeCurrent(w.window, ctx_);
         // Bara den första utgången väntar på skärmen, annars skulle varje fönster vänta i tur och ordning.
-        SDL_GL_SetSwapInterval(vsync && !first_synced ? 1 : 0);
+        const bool wait = vsync && !first_synced;
         first_synced = first_synced || vsync;
         int dw = 0, dh = 0;
         SDL_GL_GetDrawableSize(w.window, &dw, &dh);
         const Painter::Target& t = targets_[o];
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        const GLuint screen = w.presenter->begin(w.window, dw, dh);
+        glBindFramebuffer(GL_FRAMEBUFFER, screen);
         glViewport(0, 0, dw, dh);
         glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -274,10 +282,10 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
         const int bw = int(std::lround(float(t.w) * s)), bh = int(std::lround(float(t.h) * s));
         const int bx = (dw - bw) / 2, by = (dh - bh) / 2;
         glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, screen);
         glBlitFramebuffer(0, 0, t.w, t.h, bx, by, bx + bw, by + bh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        SDL_GL_SwapWindow(w.window);
+        w.presenter->end(w.window, wait);
         ++w.frames;
         const Uint64 now = SDL_GetTicks64();
         if (now - w.last_tick >= 1000) {
@@ -286,7 +294,7 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
             w.last_tick = now;
         }
     }
-    for (size_t o = ws.outputs.size(); o < wins_.size(); ++o) if (wins_[o].window) SDL_DestroyWindow(wins_[o].window);
+    for (size_t o = ws.outputs.size(); o < wins_.size(); ++o) close_window(wins_[o]);
     wins_.resize(ws.outputs.size());
     if (control) SDL_GL_MakeCurrent(control, ctx_);
 }

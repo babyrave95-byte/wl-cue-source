@@ -1,5 +1,6 @@
 // WL Cue: cue-baserad uppspelning av video, ljud, bild och text för föreställningar och evenemang.
 #include "app.h"
+#include "convert/worker.h"
 #include "render/gl_api.h"
 
 #if defined(_WIN32)
@@ -13,6 +14,8 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 #endif
 
 int main(int argc, char** argv) {
+    int worker_code = 0;
+    if (convert::run_as_worker(argc, argv, worker_code)) return worker_code;
 #if defined(_WIN32)
     // Ljud och bild ska få processortid före allt annat i bakgrunden.
     SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
