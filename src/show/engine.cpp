@@ -81,7 +81,7 @@ void Engine::go() {
     // Slutet av listan: GO gör ingenting (börjar aldrig om från början av misstag).
     CuePtr c = ws_.find(playhead);
     if (!c) return;
-    trigger(c, 0);
+    if (!second_trigger(c)) trigger(c, nullptr, 0);
     // Spelhuvudet hoppar förbi cuer som startar av sig själva.
     CuePtr last = c;
     while (last->cont != Continue::None) {
@@ -93,13 +93,40 @@ void Engine::go() {
     set_playhead(next ? next->id : 0);
 }
 
-void Engine::start(const CuePtr& c) { if (c) trigger(c, 0); }
+void Engine::start(const CuePtr& c) { if (c && !second_trigger(c)) trigger(c, nullptr, 0); }
 
-void Engine::trigger(const CuePtr& c, uint64_t parent_group) {
+InstancePtr Engine::by_serial(uint64_t serial) const {
+    for (const auto& r : running_) if (r->serial == serial && r->state != RunState::Done) return r;
+    return nullptr;
+}
+
+bool Engine::second_trigger(const CuePtr& c) {
+    if (!c->armed || c->second == SecondTrigger::StartAgain || !is_running(c->id)) return false;
+    if (c->second == SecondTrigger::Stop) { stop_cue(c->id); return true; }
+    // En cue som redan är på väg ut räknas inte som spelande: då är det en ny start.
+    if (std::none_of(running_.begin(), running_.end(), [&](const InstancePtr& r) {
+            return r->cue->id == c->id && r->state != RunState::Done && !r->leaving_to && r->stop_fade <= 0; })) return false;
+    switch (c->second) {
+        case SecondTrigger::StopNow: stop(c, 0); return true;
+        case SecondTrigger::Restart: stop(c, 0); return false;
+        default: return true;
+    }
+}
+
+void Engine::release(const CuePtr& c) {
+    if (!c->second_on_release || !is_running(c->id)) return;
+    if (c->second == SecondTrigger::Stop) {
+        // Tonar cuen redan ut ska släppet inte klippa den.
+        for (auto& r : running_) if (r->cue->id == c->id) stop_instance(r, ws_.settings.panic_fade);
+    } else if (c->second == SecondTrigger::StopNow) stop(c, 0);
+}
+
+void Engine::trigger(const CuePtr& c, const Instance* parent, uint64_t together) {
+    const uint64_t parent_group = parent ? parent->serial : 0;
     if (!c->armed) {
         // Avstängd: hoppa över handlingen men fortsätt kedjan.
         if (c->cont != Continue::None && parent_group == 0)
-            if (CuePtr n = next_in_list(c)) schedule(n, now() + c->post_wait);
+            if (CuePtr n = next_in_list(c)) schedule(n, now() + c->post_wait, c->post_wait <= 0 ? together : 0);
         return;
     }
     auto i = std::make_shared<Instance>();
@@ -107,8 +134,12 @@ void Engine::trigger(const CuePtr& c, uint64_t parent_group) {
     i->cue = c;
     i->triggered = now();
     i->parent_group = parent_group;
+    i->root = parent ? parent->root : i->serial;
+    i->together = together && c->pre_wait <= 0 ? together : i->serial;
     i->level_db = c->level_db;
     i->opacity = c->opacity;
+    i->seen_level = c->level_db;
+    i->seen_opacity = c->opacity;
     running_.push_back(i);
     if (c->pre_wait <= 0) begin_action(i);
 }
@@ -188,6 +219,11 @@ void Engine::prepare_around_playhead() {
     }
 }
 
+void Engine::rebind() {
+    for (auto& r : running_)
+        if (const CuePtr c = ws_.find(r->cue->id); c && c->type == r->cue->type) r->cue = c;
+}
+
 void Engine::forget_prepared() {
     for (auto it = prepared_.begin(); it != prepared_.end();) {
         if (it->second->done) it = prepared_.erase(it);
@@ -196,7 +232,76 @@ void Engine::forget_prepared() {
     prepare_around_playhead();
 }
 
-void Engine::schedule(const CuePtr& c, double at) { scheduled_.push_back({at, c}); }
+void Engine::schedule(const CuePtr& c, double at, uint64_t together) { scheduled_.push_back({at, c, together}); }
+
+double Engine::crossfade_x(const Instance& i, double t) const {
+    return i.crossfade > 0 ? std::clamp(i.elapsed(t) / i.crossfade, 0.0, 1.0) : 1.0;
+}
+
+// Ljudet i en cue som ersätts. Ersätts även den nya, tonar den gamla ut med båda.
+double Engine::leave_gain(const Instance& i, double t) const {
+    double gain = 1.0;
+    uint64_t to = i.leaving_to;
+    for (int n = 0; to && n < 32; ++n) {
+        const auto next = by_serial(to);
+        if (!next) break;
+        gain *= std::cos(crossfade_x(*next, t) * 1.5707963267948966);
+        to = next->leaving_to;
+    }
+    return gain;
+}
+
+// Bestämmer cuens plats i lagret, och vad som tonar ut för den.
+void Engine::replace_others(const InstancePtr& i) {
+    const Cue& c = *i->cue;
+    i->order = c.join == Join::Below ? --bottom_ : ++top_;
+    if (c.join == Join::Above || c.join == Join::Below || (c.join == Join::Default && !ws_.settings.crossfade)) return;
+    const bool picture = is_visual(c.type);
+    bool any = false;
+    for (auto& r : running_) {
+        if (r == i || r->leaving_to || r->state == RunState::PreWait || r->state == RunState::Done) continue;
+        const Cue& o = *r->cue;
+        if (picture ? !is_visual(o.type) || o.output != c.output || o.layer != c.layer : o.type != CueType::Audio) continue;
+        if (r->together == i->together) continue;
+        const bool same_group = r->root == i->root;
+        if (same_group && c.join == Join::Default) continue;      // en grupp är byggd för att spela tillsammans
+        any = true;
+        r->leaving_to = i->serial;
+        r->follow_fired = true;
+        if (!same_group)
+            for (auto g = by_serial(r->parent_group); g; g = by_serial(g->parent_group)) g->replaced = true;
+    }
+    // Noll sekunder är ett klipp, men den gamla bilden ligger kvar tills den nya hunnit fram till grafikkortet.
+    if (any) i->crossfade = std::max(0.04, c.crossfade_time > 0 ? c.crossfade_time : ws_.settings.crossfade_time);
+}
+
+void Engine::stop_others(const InstancePtr& i) {
+    const Cue& c = *i->cue;
+    if (c.stop_others == Others::None) return;
+    const auto* list = ws_.list_of(c.id);
+    for (size_t k = 0; k < running_.size(); ++k) {
+        const InstancePtr r = running_[k];
+        if (r == i || r->leaving_to || r->root == i->root || r->together == i->together) continue;
+        if (c.stop_others == Others::List && ws_.list_of(r->cue->id) != list) continue;
+        stop_instance(r, c.stop_others_time);
+    }
+}
+
+void Engine::update_ducking(double t) {
+    const double dt = std::clamp(t - last_update_, 0.0, 1.0);
+    last_update_ = t;
+    for (auto& r : running_) {
+        double want = 0;
+        for (const auto& d : running_) {
+            const Cue& c = *d->cue;
+            if (!c.duck || d->root == r->root || d->state != RunState::Running || d->stop_fade > 0 || d->leaving_to) continue;
+            if (std::abs(c.duck_db) > std::abs(want)) want = c.duck_db;
+            r->duck_rate = std::abs(c.duck_db) / std::max(0.01, c.duck_time);
+        }
+        const double step = r->duck_rate * dt;
+        r->duck_db += std::clamp(want - r->duck_db, -step, step);
+    }
+}
 
 void Engine::begin_action(const InstancePtr& i) {
     const Cue& c = *i->cue;
@@ -211,6 +316,8 @@ void Engine::begin_action(const InstancePtr& i) {
             if (!p->error.empty()) { report(media::utf8_filename(c.file) + ": " + p->error); i->state = RunState::Done; return; }
             i->video = p->video;
             i->audio_src = p->audio;
+            if (c.type == CueType::Audio && !i->audio_src) { report("Cue " + c.number + ": no audio in the file"); i->state = RunState::Done; return; }
+            replace_others(i);
             const int64_t start = mixer_.start_point();
             i->action_start = mixer_.sample_to_sec(start);
             if (i->audio_src) {
@@ -218,11 +325,10 @@ void Engine::begin_action(const InstancePtr& i) {
                 v->source = i->audio_src;
                 v->start_sample = start;
                 v->pan = float(c.pan);
-                v->gain = c.fade_in > 0 ? 0.0f : float(db_to_gain(c.level_db));
+                v->gain = c.fade_in > 0 || i->crossfade > 0 ? 0.0f : float(db_to_gain(c.level_db));
                 i->voice = v;
                 mixer_.add(v);
             }
-            if (c.type == CueType::Audio && !i->audio_src) { report("Cue " + c.number + ": no audio in the file"); i->state = RunState::Done; return; }
             i->picture_changed = true;
             break;
         }
@@ -231,16 +337,18 @@ void Engine::begin_action(const InstancePtr& i) {
             auto p = take_prepared(c);
             if (!p->error.empty()) { report("Cue " + c.number + ": " + p->error); i->state = RunState::Done; return; }
             i->ndi = p->ndi;
+            replace_others(i);
             auto v = std::make_shared<audio::Voice>();
             v->source = i->ndi;
             v->start_sample = mixer_.start_point();
             v->pan = float(c.pan);
-            v->gain = c.fade_in > 0 ? 0.0f : float(db_to_gain(c.level_db));
+            v->gain = c.fade_in > 0 || i->crossfade > 0 ? 0.0f : float(db_to_gain(c.level_db));
             i->voice = v;
             mixer_.add(v);
             break;
         }
         case CueType::Text:
+            replace_others(i);
             i->picture_changed = true;
             break;
         case CueType::Fade: {
@@ -267,14 +375,15 @@ void Engine::begin_action(const InstancePtr& i) {
             break;
         }
         case CueType::Group:
-            for (const auto& ch : c.children) trigger(ch, i->serial);
+            for (const auto& ch : c.children) trigger(ch, i.get(), i->together);
             break;
         case CueType::Wait:
         case CueType::Memo:
             break;
     }
+    stop_others(i);
     if (c.cont == Continue::AutoContinue && i->parent_group == 0)
-        if (CuePtr n = next_in_list(i->cue)) schedule(n, i->action_start + c.post_wait);
+        if (CuePtr n = next_in_list(i->cue)) schedule(n, i->action_start + c.post_wait, c.post_wait <= 0 ? i->together : 0);
 }
 
 void Engine::finish(const InstancePtr& i, bool natural) {
@@ -282,8 +391,8 @@ void Engine::finish(const InstancePtr& i, bool natural) {
     const bool was_done = i->state == RunState::Done;
     i->state = RunState::Done;
     if (i->voice) { i->voice->stopped = true; i->voice.reset(); }
-    if (i->video) { i->video->stop(); i->video.reset(); }
-    if (i->audio_src) { i->audio_src->stop(); i->audio_src.reset(); }
+    i->video.reset();          // stängs i en egen tråd (media/cleanup.h)
+    i->audio_src.reset();
     if (i->ndi) { i->ndi->stop(); i->ndi.reset(); }
     if (natural && !was_done) continue_after(i);
 }
@@ -292,7 +401,7 @@ void Engine::continue_after(const InstancePtr& i) {
     if (i->follow_fired || i->parent_group != 0) return;
     i->follow_fired = true;
     if (i->cue->cont == Continue::AutoFollow)
-        if (CuePtr n = next_in_list(i->cue)) schedule(n, now() + i->cue->post_wait);
+        if (CuePtr n = next_in_list(i->cue)) schedule(n, now() + i->cue->post_wait, 0);
 }
 
 void Engine::stop_instance(const InstancePtr& i, double fade) {
@@ -314,6 +423,21 @@ void Engine::stop_instance(const InstancePtr& i, double fade) {
 
 void Engine::stop(const CuePtr& c, double fade) {
     for (auto& r : running_) if (r->cue->id == c->id) stop_instance(r, fade);
+}
+
+bool Engine::stop_cue(uint32_t id) {
+    bool found = false;
+    const double fade = ws_.settings.panic_fade;
+    for (size_t k = 0; k < running_.size(); ++k) {
+        const InstancePtr r = running_[k];
+        if (r->cue->id != id || r->state == RunState::Done) continue;
+        found = true;
+        // En grupp tonar inte själv, så det är innehållet som visar om det är andra gången.
+        bool fading = r->stop_fade > 0;
+        for (const auto& ch : running_) fading = fading || (ch->root == r->serial && ch->stop_fade > 0);
+        stop_instance(r, fading ? 0 : fade);
+    }
+    return found;
 }
 
 void Engine::stop_all(double fade) {
@@ -369,8 +493,11 @@ double Engine::progress(uint32_t id) const {
 
 void Engine::apply_levels(const InstancePtr& i, double t) {
     const Cue& c = *i->cue;
+    if (c.level_db != i->seen_level) i->level_db = i->seen_level = c.level_db;
+    if (c.opacity != i->seen_opacity) i->opacity = i->seen_opacity = c.opacity;
+    if (i->voice) i->voice->pan = float(c.pan);
     double mult = 1.0;
-    if (c.fade_in > 0 && i->state != RunState::PreWait) mult = apply_curve(Curve::SCurve, i->elapsed(t) / c.fade_in);
+    if (c.fade_in > 0 && i->state != RunState::PreWait && i->crossfade <= 0) mult = apply_curve(Curve::SCurve, i->elapsed(t) / c.fade_in);
     double db = i->level_db, op = i->opacity;
     if (i->stop_fade > 0) {
         const double x = apply_curve(Curve::SCurve, (t - i->stop_fade_start) / i->stop_fade);
@@ -378,7 +505,14 @@ void Engine::apply_levels(const InstancePtr& i, double t) {
         op = i->stop_from_opacity * (1.0 - x);
         mult = 1.0;
     }
-    i->out_gain = db_to_gain(db) * mult;
+    double cross = 1.0;                  // jämn ljudstyrka genom övergången
+    if (i->crossfade > 0) {
+        const double x = crossfade_x(*i, t);
+        i->mix = apply_curve(Curve::SCurve, x);
+        if (i->stop_fade <= 0) cross = std::sin(x * 1.5707963267948966);
+    }
+    if (i->stop_fade <= 0) cross *= leave_gain(*i, t) * std::pow(10.0, i->duck_db / 20.0);
+    i->out_gain = db_to_gain(db) * mult * cross;
     i->out_opacity = std::clamp(op * mult, 0.0, 1.0);
     if (i->voice) i->voice->gain = float(i->out_gain);
 }
@@ -390,12 +524,14 @@ void Engine::update() {
     for (size_t k = 0; k < scheduled_.size();) {
         if (scheduled_[k].at <= t) {
             CuePtr c = scheduled_[k].cue;
+            const uint64_t together = scheduled_[k].together;
             scheduled_.erase(scheduled_.begin() + ptrdiff_t(k));
-            trigger(c, 0);
+            if (!second_trigger(c)) trigger(c, nullptr, together);
         } else {
             ++k;
         }
     }
+    update_ducking(t);
     for (size_t k = 0; k < running_.size(); ++k) {
         InstancePtr i = running_[k];
         const Cue& c = *i->cue;
@@ -406,7 +542,12 @@ void Engine::update() {
         if (i->state == RunState::Done) continue;
         apply_levels(i, t);
         if (i->stop_fade > 0 && t - i->stop_fade_start >= i->stop_fade) { i->follow_fired = true; finish(i, false); continue; }
+        if (i->leaving_to) {
+            const auto next = by_serial(i->leaving_to);
+            if (!next || crossfade_x(*next, t) >= 1) { finish(i, false); continue; }
+        }
         if (i->state == RunState::Paused) continue;
+        const bool stay = i->leaving_to != 0;  // tar filmen slut mitt i övergången står sista bilden kvar tills den är över
         const double e = i->elapsed(t);
         switch (c.type) {
             case CueType::Fade: {
@@ -434,13 +575,13 @@ void Engine::update() {
                 if (e >= c.wait_time) finish(i, true);
                 break;
             case CueType::Audio:
-                if (!i->voice || i->voice->done) finish(i, true);
+                if (!stay && (!i->voice || i->voice->done)) finish(i, true);
                 break;
             case CueType::Video: {
                 if (i->video) {
                     if (auto f = i->video->frame_at(e)) i->pending_frame = std::move(f);
                     const bool audio_done = !i->voice || i->voice->done;
-                    if (!i->media_ended && i->video->finished(e) && audio_done) {
+                    if (!i->media_ended && i->video->finished(e) && audio_done && !stay) {
                         i->media_ended = true;
                         if (c.hold_last_frame) continue_after(i); // bilden står kvar, men kedjan går vidare
                         else finish(i, true);
@@ -452,19 +593,19 @@ void Engine::update() {
             }
             case CueType::Image:
                 if (i->video) if (auto f = i->video->frame_at(e)) i->pending_frame = std::move(f);
-                if (c.duration > 0 && e >= c.duration) finish(i, true);
+                if (!stay && c.duration > 0 && e >= c.duration) finish(i, true);
                 break;
             case CueType::Ndi:
                 if (i->ndi) if (auto f = i->ndi->frame()) i->pending_frame = std::move(f);
-                if (c.duration > 0 && e >= c.duration) finish(i, true);
+                if (!stay && c.duration > 0 && e >= c.duration) finish(i, true);
                 break;
             case CueType::Text:
-                if (c.duration > 0 && e >= c.duration) finish(i, true);
+                if (!stay && c.duration > 0 && e >= c.duration) finish(i, true);
                 break;
             case CueType::Group: {
                 bool any = false;
                 for (auto& r : running_) if (r->parent_group == i->serial && r->state != RunState::Done) any = true;
-                if (!any && e > 0) finish(i, true);
+                if (!any && e > 0) finish(i, !i->replaced);
                 break;
             }
         }

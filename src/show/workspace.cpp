@@ -99,6 +99,9 @@ static CuePtr clone(Workspace& ws, const Cue& src) {
     auto c = std::make_shared<Cue>(src);
     c->id = ws.next_id++;
     c->children.clear();
+    // En kopia ska inte starta av samma tangent, not eller klockslag som originalet.
+    c->hotkey.clear();
+    c->midi.on = c->clock_on = false;
     for (const auto& ch : src.children) c->children.push_back(clone(ws, *ch));
     return c;
 }
@@ -164,6 +167,21 @@ static CueType type_from(const std::string& s) {
     return CueType::Memo;
 }
 
+static const char* join_key(Join v) { return v == Join::Crossfade ? "crossfade" : v == Join::Above ? "above" : v == Join::Below ? "below" : "default"; }
+static Join join_from(const std::string& s) { return s == "crossfade" ? Join::Crossfade : s == "above" ? Join::Above : s == "below" ? Join::Below : Join::Default; }
+static const char* second_key(SecondTrigger v) {
+    switch (v) {
+        case SecondTrigger::Nothing: return "nothing"; case SecondTrigger::Stop: return "stop"; case SecondTrigger::StopNow: return "stop-now";
+        case SecondTrigger::Restart: return "restart"; case SecondTrigger::StartAgain: break;
+    }
+    return "start-again";
+}
+static SecondTrigger second_from(const std::string& s) {
+    for (SecondTrigger v : {SecondTrigger::Nothing, SecondTrigger::Stop, SecondTrigger::StopNow, SecondTrigger::Restart}) if (s == second_key(v)) return v;
+    return SecondTrigger::StartAgain;
+}
+static const char* midi_key(MidiType v) { return v == MidiType::Control ? "control" : v == MidiType::Program ? "program" : "note" ; }
+
 static json cue_to_json(const Workspace& ws, const Cue& c) {
     json j;
     j["id"] = c.id;
@@ -192,6 +210,13 @@ static json cue_to_json(const Workspace& ws, const Cue& c) {
         j["scale"] = c.scale; j["pos"] = {c.pos_x, c.pos_y}; j["rotation"] = c.rotation; j["fade_in"] = c.fade_in;
         if (c.type != CueType::Video) j["duration"] = c.duration;
     }
+    if (is_visual(c.type) || has_audio(c.type)) { j["join"] = join_key(c.join); j["crossfade_time"] = c.crossfade_time; }
+    if (!c.hotkey.empty()) j["hotkey"] = c.hotkey;
+    if (c.midi.on) j["midi"] = {{"type", midi_key(c.midi.type)}, {"channel", c.midi.channel}, {"number", c.midi.number}, {"value", c.midi.value}};
+    if (c.clock_on) j["clock"] = {{"time", clock_text(c.clock_time)}, {"days", c.clock_days}};
+    if (c.second != SecondTrigger::StartAgain) { j["second_trigger"] = second_key(c.second); j["second_on_release"] = c.second_on_release; }
+    if (c.stop_others != Others::None) { j["stop_others"] = c.stop_others == Others::All ? "all" : "list"; j["stop_others_time"] = c.stop_others_time; }
+    if (c.duck) j["duck"] = {{"db", c.duck_db}, {"time", c.duck_time}};
     if (c.type == CueType::Text) {
         j["text"] = c.text; j["font"] = c.font; j["font_size"] = c.font_size; j["text_align"] = c.text_align;
         j["text_color"] = {c.text_color[0], c.text_color[1], c.text_color[2], c.text_color[3]};
@@ -257,6 +282,26 @@ static CuePtr cue_from_json(Workspace& ws, const json& j) {
     s.clear(); get(j, "stop_mode", s); c->stop_mode = s == "all" ? StopMode::All : StopMode::Target;
     get(j, "wait_time", c->wait_time);
     get(j, "expanded", c->expanded);
+    s.clear(); get(j, "join", s); c->join = join_from(s);
+    get(j, "crossfade_time", c->crossfade_time);
+    get(j, "hotkey", c->hotkey);
+    if (j.contains("midi") && j["midi"].is_object()) {
+        const auto& m = j["midi"];
+        c->midi.on = true;
+        s.clear(); get(m, "type", s);
+        c->midi.type = s == "control" ? MidiType::Control : s == "program" ? MidiType::Program : MidiType::NoteOn;
+        get(m, "channel", c->midi.channel); get(m, "number", c->midi.number); get(m, "value", c->midi.value);
+    }
+    if (j.contains("clock") && j["clock"].is_object()) {
+        s.clear(); get(j["clock"], "time", s);
+        c->clock_on = clock_from_text(s, c->clock_time);
+        get(j["clock"], "days", c->clock_days);
+    }
+    s.clear(); get(j, "second_trigger", s); c->second = second_from(s);
+    get(j, "second_on_release", c->second_on_release);
+    s.clear(); get(j, "stop_others", s); c->stop_others = s == "all" ? Others::All : s == "list" ? Others::List : Others::None;
+    get(j, "stop_others_time", c->stop_others_time);
+    if (j.contains("duck") && j["duck"].is_object()) { c->duck = true; get(j["duck"], "db", c->duck_db); get(j["duck"], "time", c->duck_time); }
     if (j.contains("children"))
         for (const auto& k : j["children"]) c->children.push_back(cue_from_json(ws, k));
     if (c->id == 0 || c->id >= 0x7fffffff) c->id = ws.next_id++;
@@ -273,12 +318,25 @@ std::string Workspace::to_json() const {
         outs.push_back({{"name", o.name}, {"display", o.display}, {"width", o.width}, {"height", o.height},
                         {"fullscreen", o.fullscreen}, {"enabled", o.enabled},
                         {"background", {o.background[0], o.background[1], o.background[2]}},
-                        {"transparent", o.transparent}, {"send_audio", o.send_audio},
+                        {"transparent", o.transparent}, {"send_audio", o.send_audio}, {"delay_ms", o.delay_ms},
                         {"ndi", {{"enabled", o.ndi}, {"name", o.ndi_name}, {"rate", o.ndi_rate}, {"straight_alpha", o.ndi_straight}}},
                         {"decklink", {{"device", o.decklink}, {"mode", o.decklink_mode}, {"key", key_key(o.key)}, {"straight_alpha", o.key_straight}}}});
     }
+    for (size_t k = 0; k < outputs.size(); ++k) {
+        if (!outputs[k].stage) continue;
+        json regions = json::array();
+        for (const auto& r : outputs[k].regions) {
+            json corners = json::array();
+            for (const auto& c : r.corner) corners.push_back({c[0], c[1]});
+            regions.push_back({{"output", r.output}, {"enabled", r.enabled}, {"rect", {r.x, r.y, r.w, r.h}}, {"corners", corners},
+                               {"blend", {r.blend[0], r.blend[1], r.blend[2], r.blend[3]}}, {"gamma", r.gamma}, {"brightness", r.brightness}});
+        }
+        outs[k]["stage"] = true;
+        outs[k]["regions"] = regions;
+    }
     j["outputs"] = outs;
     j["settings"] = {{"audio_device", settings.audio_device}, {"master_db", settings.master_db},
+                     {"crossfade", settings.crossfade}, {"crossfade_time", settings.crossfade_time},
                      {"panic_fade", settings.panic_fade}, {"vsync", settings.vsync}};
     json list = json::array();
     for (const auto& c : cues) list.push_back(cue_to_json(*this, *c));
@@ -301,6 +359,8 @@ bool Workspace::from_json(const std::string& text, std::string& error) {
             get(o, "fullscreen", out.fullscreen); get(o, "enabled", out.enabled);
             if (o.contains("background") && o["background"].size() == 3) for (int i = 0; i < 3; ++i) out.background[i] = o["background"][size_t(i)];
             get(o, "transparent", out.transparent); get(o, "send_audio", out.send_audio);
+            get(o, "delay_ms", out.delay_ms);
+            out.delay_ms = std::clamp(out.delay_ms, 0.0, Output::MAX_DELAY_MS);
             if (o.contains("ndi")) {
                 const auto& n = o["ndi"];
                 get(n, "enabled", out.ndi); get(n, "name", out.ndi_name); get(n, "rate", out.ndi_rate); get(n, "straight_alpha", out.ndi_straight);
@@ -313,12 +373,33 @@ bool Workspace::from_json(const std::string& text, std::string& error) {
             }
             out.width = std::clamp(out.width, 16, 16384);
             out.height = std::clamp(out.height, 16, 16384);
+            get(o, "stage", out.stage);
+            if (out.stage) out.display = -1;
+            if (out.stage && o.contains("regions"))
+                for (const auto& v : o["regions"]) {
+                    Region r;
+                    get(v, "output", r.output); get(v, "enabled", r.enabled); get(v, "gamma", r.gamma); get(v, "brightness", r.brightness);
+                    if (v.contains("rect") && v["rect"].size() == 4) { r.x = v["rect"][0]; r.y = v["rect"][1]; r.w = v["rect"][2]; r.h = v["rect"][3]; }
+                    if (v.contains("corners") && v["corners"].size() == 4) for (size_t i = 0; i < 4; ++i) for (size_t k = 0; k < 2; ++k) r.corner[i][k] = v["corners"][i].at(k);
+                    if (v.contains("blend") && v["blend"].size() == 4) for (size_t i = 0; i < 4; ++i) r.blend[i] = v["blend"][i];
+                    r.w = std::clamp(r.w, 16, 16384);
+                    r.h = std::clamp(r.h, 16, 16384);
+                    r.gamma = std::clamp(r.gamma, 1.0, 4.0);
+                    out.regions.push_back(r);
+                }
             outputs.push_back(out);
         }
+        // Ett område får bara peka på en riktig utgång som finns.
+        for (auto& s : outputs)
+            s.regions.erase(std::remove_if(s.regions.begin(), s.regions.end(), [&](const Region& r) {
+                return r.output < 0 || r.output >= int(outputs.size()) || outputs[size_t(r.output)].stage; }), s.regions.end());
         if (outputs.empty()) outputs.push_back(Output{});
+        // En visning som är gjord i en äldre version ska låta och se ut som förut tills man själv slår på det.
+        settings.crossfade = false;
         if (j.contains("settings")) {
             const auto& s = j["settings"];
             get(s, "audio_device", settings.audio_device); get(s, "master_db", settings.master_db);
+            get(s, "crossfade", settings.crossfade); get(s, "crossfade_time", settings.crossfade_time);
             get(s, "panic_fade", settings.panic_fade); get(s, "vsync", settings.vsync);
         }
         // Id:n först, så att nya id aldrig krockar med sparade.

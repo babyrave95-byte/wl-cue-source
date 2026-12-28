@@ -132,7 +132,7 @@ void Countdown::update(const App& app) {
     const auto at = Clock::now();
     std::vector<PlayingCue> list;
     for (const auto& i : app.engine->instances()) {
-        if (i->state == RunState::Done) continue;
+        if (i->state == RunState::Done || i->leaving_to) continue;     // under en övergång gäller den nya cuen
         PlayingCue c;
         c.id = std::to_string(i->cue->id) + "-" + std::to_string(i->serial);
         c.number = i->cue->number;

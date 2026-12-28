@@ -74,9 +74,9 @@ void load_fonts(float scale) {
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
     // Latin med åäö och några tecken till (pilar, punkter).
-    static const ImWchar ranges[] = {0x0020, 0x017F, 0x2010, 0x2027, 0x2190, 0x21FF, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0};
+    static const ImWchar ranges[] = {0x0020, 0x017F, 0x2010, 0x2027, 0x2190, 0x21FF, 0x221E, 0x221E, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0};
     // Symboler (♪ ✎ ❚) som standardtypsnittet kanske saknar hämtas från ett symboltypsnitt.
-    static const ImWchar symbol_ranges[] = {0x2190, 0x21FF, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0};
+    static const ImWchar symbol_ranges[] = {0x2190, 0x21FF, 0x221E, 0x221E, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0};
     auto merge_symbols = [&](float size) {
         for (const char* f : {"C:\\Windows\\Fonts\\seguisym.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                               "/System/Library/Fonts/Apple Symbols.ttf"}) {
@@ -97,6 +97,7 @@ void load_fonts(float scale) {
         base = io.Fonts->AddFontFromFileTTF(path.c_str(), 15.0f * scale, &cfg, ranges);
         if (base) merge_symbols(15.0f * scale);
         font_big = io.Fonts->AddFontFromFileTTF(path.c_str(), 30.0f * scale, &cfg, ranges);
+        if (font_big) merge_symbols(30.0f * scale);   // knapparna för tomma cuer
     }
     if (!base) {
         ImFontConfig cfg;

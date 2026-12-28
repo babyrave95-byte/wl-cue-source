@@ -225,7 +225,7 @@ static json state_topic(const App& app) {
         const double e = pre ? t - i->triggered : i->elapsed(t);
         // Hela sekunder och hela procent: skickas bara när något som syns har ändrats.
         json r = {{"serial", i->serial}, {"cue", i->cue->id}, {"state", pre ? "waiting" : i->state == RunState::Paused ? "paused" : "running"},
-                  {"elapsed", int64_t(std::max(0.0, e))}, {"fading", i->stop_fade > 0}, {"signal", !i->ndi || i->ndi->connected()}};
+                  {"elapsed", int64_t(std::max(0.0, e))}, {"fading", i->stop_fade > 0 || i->leaving_to}, {"signal", !i->ndi || i->ndi->connected()}};
         if (len > 0) {
             r["length"] = std::llround(len);
             r["left"] = int64_t(std::ceil(std::max(0.0, len - e) - 0.001));

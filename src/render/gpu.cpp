@@ -1,4 +1,5 @@
 #include "render/gpu.h"
+#include "show/mapping.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -344,7 +345,40 @@ bool Painter::init() {
         "  if (uStraight && c.a > 0.0) c.rgb = min(c.rgb / c.a, 1.0);\n"
         "  FragColor = c;\n"
         "}\n");
-    if (!prog_ || !copy_prog_) return false;
+    map_prog_ = compile_program(
+        "#version 150 core\n"
+        "void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n",
+        "#version 150 core\n"
+        "out vec4 FragColor;\n"
+        "uniform sampler2D uTex;\n"
+        "uniform vec4 uMap0, uMap1, uMap2;\n"   // från skärmens bildpunkt till området, 0..1
+        "uniform vec4 uSrc;\n"                  // området i den virtuella utgången: x, y, bredd, höjd, 0..1
+        "uniform vec4 uBlend;\n"                // mjuka kanter: vänster, över, höger, under, som del av området
+        "uniform vec4 uLook;\n"                 // 1/gamma, ljusstyrka, målets höjd
+        "float edge(float d, float width) {\n"
+        "  if (width <= 0.0) return 1.0;\n"
+        "  float t = clamp(d / width, 0.0, 1.0);\n"
+        // S-kurva i ljus: två överlappande kanter blir tillsammans 1. Gamma gör om det till signal.
+        "  return pow(t * t * (3.0 - 2.0 * t), uLook.x);\n"
+        "}\n"
+        "void main() {\n"
+        "  vec3 p = vec3(gl_FragCoord.x, uLook.z - gl_FragCoord.y, 1.0);\n"
+        "  float z = dot(uMap2.xyz, p);\n"
+        "  vec2 uv = vec2(dot(uMap0.xyz, p), dot(uMap1.xyz, p)) / z;\n"
+        "  vec2 px = max(fwidth(uv), vec2(1e-7));\n"
+        "  vec2 s = uSrc.xy + uv * uSrc.zw;\n"
+        "  vec4 c = texture(uTex, vec2(s.x, 1.0 - s.y));\n"
+        "  if (z <= 0.0) discard;\n"
+        "  vec2 a = clamp(min(uv, 1.0 - uv) / px + 0.5, 0.0, 1.0);\n"     // jämn kant även när området är vridet
+        "  if (a.x * a.y <= 0.0 || s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0) discard;\n"
+        "  FragColor = c * (a.x * a.y * uLook.y * edge(uv.x, uBlend.x) * edge(uv.y, uBlend.y) * edge(1.0 - uv.x, uBlend.z) * edge(1.0 - uv.y, uBlend.w));\n"
+        "}\n");
+    if (!prog_ || !copy_prog_ || !map_prog_) return false;
+    const char* rows[] = {"uMap0", "uMap1", "uMap2"};
+    for (int i = 0; i < 3; ++i) u_map_[i] = glGetUniformLocation(map_prog_, rows[i]);
+    u_src_ = glGetUniformLocation(map_prog_, "uSrc");
+    u_blend_ = glGetUniformLocation(map_prog_, "uBlend");
+    u_look_ = glGetUniformLocation(map_prog_, "uLook");
     u_straight_ = glGetUniformLocation(copy_prog_, "uStraight");
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
@@ -383,7 +417,8 @@ bool Painter::init() {
 void Painter::shutdown() {
     if (prog_) glDeleteProgram(prog_);
     if (copy_prog_) glDeleteProgram(copy_prog_);
-    copy_prog_ = 0;
+    if (map_prog_) glDeleteProgram(map_prog_);
+    copy_prog_ = map_prog_ = 0;
     if (vao_) glDeleteVertexArrays(1, &vao_);
     if (vbo_) glDeleteBuffers(1, &vbo_);
     if (white_) glDeleteTextures(1, &white_);
@@ -407,13 +442,27 @@ static void quad_vertices(const Quad& q, int tw, int th, float out[24]) {
     }
 }
 
-void Painter::draw(const Picture& p, const Quad& q, int tw, int th) {
+void Painter::draw_target(const Target& src, int tw, int th) {
+    Picture p;                           // lånar texturen, så release() ska inte köras
+    p.tex[0] = src.tex;
+    p.width = src.w;
+    p.height = src.h;
+    p.has_alpha = p.premultiplied = p.valid = true;
+    p.planes = 1;
+    Quad q;
+    q.w = float(tw);
+    q.h = float(th);
+    q.flip_y = true;
+    draw(p, q, tw, th);
+}
+
+void Painter::draw(const Picture& p, const Quad& q, int tw, int th, bool add) {
     if (!p.valid || tw <= 0 || th <= 0) return;
     float v[24];
     quad_vertices(q, tw, th, v);
     glUseProgram(prog_);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFunc(GL_ONE, add ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
     const float max_code = float((1 << p.depth) - 1), step = float(1 << std::max(0, p.depth - 8));
     glUniform1i(u_mode_, p.kind == media::PictureKind::YUV ? 1 : p.kind == media::PictureKind::GBR ? 2 : 0);
     glUniform1i(u_alpha_, p.has_alpha);
@@ -444,6 +493,26 @@ void Painter::draw(const Picture& p, const Quad& q, int tw, int th) {
     glBindVertexArray(0);
 }
 
+void Painter::dim(float amount, int tw, int th) {
+    Quad q;
+    q.w = float(tw);
+    q.h = float(th);
+    float v[24];
+    quad_vertices(q, tw, th, v);
+    glUseProgram(prog_);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ZERO, GL_SRC_ALPHA);
+    glUniform1i(u_mode_, 3);
+    glUniform1i(u_premult_, 0);
+    glUniform4f(u_color_, 0, 0, 0, amount);
+    glUniform1f(u_opacity_, 1.0f);
+    glBindVertexArray(vao_);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo_);
+    glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+}
+
 void Painter::fill(float x, float y, float w, float h, const float rgba[4], int tw, int th) {
     Quad q;
     q.x = x; q.y = y; q.w = w; q.h = h;
@@ -460,6 +529,24 @@ void Painter::fill(float x, float y, float w, float h, const float rgba[4], int 
     glBindBuffer(GL_ARRAY_BUFFER, vbo_);
     glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STREAM_DRAW);
     glDrawArrays(GL_TRIANGLES, 0, 6);
+    glBindVertexArray(0);
+}
+
+void Painter::draw_region(const Target& stage, const show::Region& r, int tw, int th) {
+    show::Homography h;
+    if (!r.enabled || !stage.tex || !show::region_to_uv(r, tw, th, h)) return;
+    glUseProgram(map_prog_);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    for (int i = 0; i < 3; ++i) glUniform4f(u_map_[i], float(h.m[i][0]), float(h.m[i][1]), float(h.m[i][2]), 0);
+    const float w = float(stage.w), t = float(stage.h);
+    glUniform4f(u_src_, float(r.x) / w, float(r.y) / t, float(r.w) / w, float(r.h) / t);
+    glUniform4f(u_blend_, float(r.blend[0]) / float(r.w), float(r.blend[1]) / float(r.h), float(r.blend[2]) / float(r.w), float(r.blend[3]) / float(r.h));
+    glUniform4f(u_look_, float(1.0 / r.gamma), float(r.brightness), float(th), 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, stage.tex);
+    glBindVertexArray(vao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
 }
 

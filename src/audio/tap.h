@@ -14,6 +14,18 @@ public:
     static constexpr int RATE = 48000;
     explicit AudioTap(int delay_frames) : delay_(std::max(0, delay_frames)), ring_(size_t(CAPACITY) * 2) {}
 
+    // Ny fördröjning medan utgången går. Vid en kortare släpps det ljud som annars skulle komma för sent.
+    void set_delay(int delay_frames) {
+        std::lock_guard<std::mutex> l(m_);
+        delay_frames = std::clamp(delay_frames, 0, CAPACITY - RATE / 2);
+        if (delay_frames == delay_) return;
+        const int drop = std::clamp(delay_ - delay_frames, 0, count_);
+        head_ = (head_ + drop) % CAPACITY;
+        count_ -= drop;
+        delay_ = delay_frames;
+        running_ = false;
+    }
+
     // Mixertråden: stereo, 48 kHz.
     void push(const float* stereo, int frames) {
         std::lock_guard<std::mutex> l(m_);

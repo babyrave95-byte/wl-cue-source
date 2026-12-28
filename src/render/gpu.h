@@ -2,6 +2,7 @@
 // Grafikkortets del: laddar upp bilder (WLC1 avkodas här), och ritar lager med färgkonvertering, opacitet och placering.
 #include "render/gl_api.h"
 #include "media/frame.h"
+#include "show/cue.h"
 #include <vector>
 
 namespace render {
@@ -57,14 +58,19 @@ struct Quad {
 
 class Painter {
 public:
+    struct Target { GLuint fbo = 0, tex = 0; int w = 0, h = 0; };   // ett bildmål (en utgång) som går att rita i och visa i gränssnittet
     bool init();
     void shutdown();
     // Ritar bilden i målet som är bundet just nu (storlek target_w x target_h).
-    void draw(const Picture& p, const Quad& q, int target_w, int target_h);
+    void draw(const Picture& p, const Quad& q, int target_w, int target_h, bool add = false);
+    // Tonar ner det bundna målet, färg och alfa lika mycket. Med draw(add) efteråt blir det en övergång.
+    void dim(float amount, int target_w, int target_h);
+    // Lägger ett bildmål över det bundna målet, som är lika stort.
+    void draw_target(const Target& src, int target_w, int target_h);
+    // Ritar ett område av en virtuell utgång på sin plats i det bundna målet, med perspektiv och mjuka kanter.
+    void draw_region(const Target& stage, const show::Region& r, int target_w, int target_h);
     // Ritar en fylld rektangel (bakgrund, testbild).
     void fill(float x, float y, float w, float h, const float rgba[4], int target_w, int target_h);
-    // Ett bildmål (en utgång) som går att rita i och visa i gränssnittet.
-    struct Target { GLuint fbo = 0, tex = 0; int w = 0, h = 0; };
     void ensure_target(Target& t, int w, int h);
     void free_target(Target& t);
     // Ritar 'src' över hela det bundna målet, redo att läsas tillbaka med översta raden först.
@@ -73,7 +79,8 @@ public:
     GLuint white() const { return white_; }
 
 private:
-    GLuint copy_prog_ = 0;
+    GLuint copy_prog_ = 0, map_prog_ = 0;
+    GLint u_map_[3] = {-1, -1, -1}, u_src_ = -1, u_blend_ = -1, u_look_ = -1;
     GLint u_straight_ = -1;
     GLuint prog_ = 0, vao_ = 0, vbo_ = 0, white_ = 0;
     GLint u_mode_ = -1, u_alpha_ = -1, u_scale_ = -1, u_shift_ = -1, u_range_ = -1, u_k_ = -1, u_opacity_ = -1, u_color_ = -1, u_premult_ = -1;

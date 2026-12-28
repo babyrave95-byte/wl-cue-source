@@ -198,6 +198,7 @@ static void restore(App& a, const std::string& json) {
     a.ws.from_json(json, err);
     a.ws.path = path;
     a.ws.dirty = true;
+    a.engine->rebind();
     if (!a.ws.find(a.selected)) a.selected = 0;
     a.engine->set_playhead(a.ws.find(playhead) ? playhead : (a.ws.cues.empty() ? 0 : a.ws.cues.front()->id));
 }
@@ -222,6 +223,7 @@ void App::do_redo() {
 
 void App::new_workspace() {
     engine->stop_all(0);
+    learn = Learn::None;
     ws = show::Workspace{};
     ++show_serial;
     converter.decline();
@@ -240,6 +242,7 @@ void App::open_workspace(const std::string& path) {
         return;
     }
     engine->stop_all(0);
+    learn = Learn::None;
     ws = std::move(next);
     ++show_serial;
     converter.decline();
@@ -445,7 +448,8 @@ void App::run() {
                 continue; // utgångsfönstren tar inte emot gränssnittet
             }
             if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && outputs.owns_window(e.key.windowID)) {
-                // Tangenter i ett utgångsfönster: GO och Stoppa allt fungerar ändå.
+                // Tangenter i ett utgångsfönster: GO, Stoppa allt och cuernas egna tangenter fungerar ändå.
+                if (cue_key(e.key)) continue;
                 if (e.type == SDL_KEYDOWN && !e.key.repeat) {
                     if (e.key.keysym.sym == SDLK_SPACE) engine->go();
                     else if (e.key.keysym.sym == SDLK_ESCAPE) panic();
@@ -453,8 +457,13 @@ void App::run() {
                 continue;
             }
             if ((e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEWHEEL) &&
-                outputs.owns_window(e.type == SDL_MOUSEMOTION ? e.motion.windowID : e.type == SDL_MOUSEWHEEL ? e.wheel.windowID : e.button.windowID))
-                continue;
+                outputs.owns_window(e.type == SDL_MOUSEMOTION ? e.motion.windowID : e.type == SDL_MOUSEWHEEL ? e.wheel.windowID : e.button.windowID)) {
+                // En knapp som trycktes i kontrollfönstret kan släppas över en utgång. Utan släppet tror gränssnittet att knappen
+                // är nere och håller kvar musen i utgångens fönster, så att klick i kontrollfönstret inte når fram.
+                if (e.type != SDL_MOUSEBUTTONUP) continue;
+                e.button.windowID = SDL_GetWindowID(window);
+            }
+            if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && cue_key(e.key)) continue;
             ImGui_ImplSDL2_ProcessEvent(&e);
             if (e.type == SDL_QUIT || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE && e.window.windowID == SDL_GetWindowID(window))) {
                 quit_requested = true;
@@ -473,6 +482,8 @@ void App::run() {
         }
 
         remote.update(*this);
+        update_midi();
+        update_clock();
         engine->update();
         countdown.update(*this);
 
@@ -568,6 +579,7 @@ void App::run() {
         ws.for_each([&](const show::CuePtr& c, int) { visual = visual || show::is_visual(c->type); });
         if (!engine->last_error.empty()) { std::cout << "selftest error: " << engine->last_error << std::endl; selftest_result = 3; }
         else if (visual && selftest_frames == 0) { std::cout << "selftest error: no frames were shown" << std::endl; selftest_result = 4; }
+        else if (const std::string icon = ui::missing_icon(); !icon.empty()) { std::cout << "selftest error: no icon for " << icon << std::endl; selftest_result = 5; }
         std::cout << "selftest done, frames shown " << selftest_frames << ", result " << selftest_result << std::endl;
     }
 }

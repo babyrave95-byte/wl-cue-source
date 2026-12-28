@@ -25,13 +25,18 @@ Programmet är inte signerat, så Windows kan visa en blå varningsruta första 
 
 - **Cuelistan:** dra in mediefiler så blir de cuer. Den bärnstensgula raden är *standby*: nästa cue som GO startar.
 - **GO** (mellanslag) startar standby-cuen och flyttar fram. **Stoppa allt** (Esc) tonar ut allt; tryck igen för att stoppa direkt.
+- **Snabbknappar** under GO gör en tom cue efter den valda. Fyll i filen under **Media**.
 - **Cue-typer:** Video, Ljud, Bild, Text, Fade, Stopp, Grupp, Vänta, Anteckning och NDI in.
+- **Övergång:** skjuter du av nästa cue tonar den över från det som redan spelar i samma lager. Se nedan.
+- **Triggers:** en cue kan också starta av en tangent, MIDI eller ett klockslag. Se nedan.
 - **Väntetider:** *pre-wait* fördröjer starten. *Auto-continue* startar nästa cue (efter post-wait) när den här startar.
   *Auto-follow* startar nästa cue när den här är klar.
 - **Grupper** startar allt inuti samtidigt. Dra en cue till en grupp med Skift nedtryckt för att lägga den i gruppen.
 - **Fade** ändrar nivå och/eller opacitet på en annan cue (och allt i en grupp), och kan stoppa den när den är klar.
 - **Utgångar:** en eller flera skärmar (Window > Outputs). Varje bild-cue väljer utgång, lager, opacitet, passning, skala, position och rotation.
   Utgångarna visas på skärmarna först när **Live on screens** är på (Ctrl+L); annars bara som förhandsvisning.
+- **Virtuell utgång:** en stor bild som sprids över flera skärmar. Se nedan.
+- **Ändra direkt:** opacitet, nivå, placering, skala och lager ändras på en gång i preview och live, även när cuen är pausad.
 - **NDI och DeckLink:** utgångar kan skickas till NDI och till Blackmagic-kort, även som key/fill. Se nedan.
 - **Ljud:** en mixer på 48 kHz för alla cuer, med samma klocka som bilden. Video med ljud spelar ljudet i synk.
 - **Förberedelse:** cuen i standby och nästa öppnas och börjar avkodas i förväg, så att GO startar direkt.
@@ -43,6 +48,46 @@ Programmet är inte signerat, så Windows kan visa en blå varningsruta första 
 - **Companion:** styr WL Cue från en Stream Deck med vår egen modul. Se nedan.
 - **Ångra** (Ctrl+Z), **spara** (Ctrl+S). Arbetsfilen (`.wlcue`) är läsbar JSON. Mediefiler i samma mapp sparas med relativa sökvägar,
   så att hela mappen kan flyttas till en annan dator.
+
+## Övergång och lager
+
+I en ny visning tonar nästa cue över från den som spelar, på 1 sekund. Tiden och valet finns i **Window > Settings** och i menyn **Show**.
+
+- **Bild** ersätter bild på samma utgång och i samma **lager**. Det som spelar i andra lager, till exempel en logga, ligger kvar.
+- **Ljud-cuer** ersätter andra ljud-cuer. En bild stoppar alltså inte musiken, och musik stoppar inte en bild. Ljudet i en film följer filmen.
+- Per cue, under **Basics > When it starts**: tona över, spela **ovanpå** eller **under** det som redan spelar i lagret, och en egen tid.
+  Ljudeffekter ovanpå musik ska ha *Play together*, annars tonar musiken ut.
+- Cuer i samma grupp, och cuer som startas av auto-continue utan väntetid, spelar tillsammans. Har de en väntetid emellan (ett bildspel) tonar de över.
+- Tar en film slut mitt i övergången står dess sista bild kvar tills övergången är klar.
+- Visningar som är sparade i en äldre version har övergången avslagen tills du slår på den, så att de går som förut.
+
+## Virtuell utgång och mappning
+
+En virtuell utgång är en egen bildyta, till exempel 3840x1080, som delas upp i områden. Varje område hamnar på en riktig utgång: skärm, NDI eller DeckLink.
+
+1. Välj **New virtual output…** under **Picture > Output** på cuen. Den får ett område per utgång, sida vid sida, och mappningsfönstret öppnas.
+   Fönstret finns också under **Window > Mapping**.
+2. Till vänster syns hela bilden. Kryssa i vilka skärmar som ska vara med, och dra områdena eller deras hörn. De fäster mot varandra (Alt stänger av det).
+3. Till höger syns var det valda området hamnar på sin skärm. Dra i de fyra hörnen för att rikta en projektor, eller använd *Fill*, *1:1*, *Rotate* och *Flip*.
+
+- **+ Area** lägger till fler områden, även flera på samma skärm (till exempel till en LED-processor).
+- **Blend overlaps** gör mjuka kanter där områden överlappar, för projektorer. Ställ in *gamma* så att skarven blir lika ljus som resten.
+- **Screen delay** visar allt på en skärm upp till 500 ms senare, så att skärmar med olika fördröjning går lika. Lägg fördröjning på de snabba
+  skärmarna. Förhandsvisningen är inte fördröjd. Finns också under **Window > Outputs**.
+- **Test pattern** visar rutnät och en ram runt varje område, på alla skärmar.
+- Cuer som ligger direkt på en skärm visas ovanpå den virtuella utgången. Flera virtuella utgångar kan dela på samma skärmar.
+
+## Triggers
+
+Fliken **Triggers** på varje cue. Det som startar cuen syns i cuelistan, och standby flyttas inte.
+
+- **Key:** en tangent, ensam eller med Ctrl, Alt eller Skift. Gäller när WL Cue är det aktiva programmet. En bokstav som redan är ett kortkommando startar cuen i stället.
+- **MIDI** (Windows): en not, en kontroll eller ett programbyte. Tryck **Learn** och sedan på knappen. MIDI-enheterna öppnas bara när någon cue använder MIDI.
+- **Time of day:** klockslag och veckodagar. WL Cue måste vara igång med visningen öppen. Har datorn sovit startas inget i efterhand.
+- **If it is already playing:** spela en gång till, gör inget, tona ut, stoppa direkt eller börja om. Kan också gälla när tangenten släpps.
+- **When this cue starts:** stoppa andra cuer, eller sänk ljudet i dem så länge cuen spelar.
+
+Tidskod (LTC och MTC) finns inte.
 
 ## NDI
 
@@ -107,6 +152,13 @@ ljudnivå, utgångar och en knapp för varje cue. Knapparna visar vad som spelar
 | Mellanslag | GO |
 | Esc | Stoppa allt (tona ut), två gånger = direkt |
 | P | Pausa / fortsätt allt |
+| S | Stoppa vald cue (tona ut), två gånger = direkt |
+| V | Starta vald cue utan att flytta standby |
+| Skift+P | Pausa / fortsätt vald cue |
+| Home / End | Standby till första / sista cuen |
+| N / Q / O | Skriv nummer / namn / anteckningar |
+| E / D / W | Skriv pre-wait / längd / post-wait |
+| C | Byt hur cuen fortsätter |
 | Upp / Ned | Flytta standby |
 | Ctrl+Upp / Ctrl+Ned | Flytta vald cue |
 | Ctrl+1 … Ctrl+9 | Ny Video, Ljud, Bild, Text, Fade, Stopp, Grupp, Vänta, Anteckning |
@@ -136,6 +188,9 @@ skriver mätvärden varje sekund och avslutar med kod 0 om allt spelade utan fel
 
 `wlcue-convert-test "WL Cue" <film> <tom mapp>` testar konverteringen. `WLCUE_APP=<programmet> node --test tests/countdown.test.js` testar
 nedräkningen, och med `WLTIMER_SRC=<wl-timer>/src/main` även mot WL Timers egen kod.
+
+`python3 tests/mapping_test.py "WL Cue" <tom mapp>` fotograferar en virtuell utgång.
+`python3 tests/crossfade_test.py "WL Cue" <tom mapp>` fotograferar en övergång mitt i och kontrollerar färgerna.
 
 Companion-modulen ligger i `companion-module/`: `npm install`, `npm test`, `npm run package`.
 `WLCUE_APP=<programmet> node --test test/app.test.js` startar WL Cue och styr det med modulens egen kod.

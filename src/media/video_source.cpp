@@ -1,4 +1,5 @@
 #include "media/video_source.h"
+#include "media/cleanup.h"
 #include "wlc.h"
 #include "wlc2_ffmpeg.h"
 #include "wlc2_stream.h"
@@ -665,7 +666,10 @@ struct VideoSource::Impl {
 };
 
 VideoSource::VideoSource() : d_(new Impl) {}
-VideoSource::~VideoSource() = default;
+VideoSource::~VideoSource() {
+    d_->quit = true;           // sluta avkoda nu, stäng sedan utan att ritloopen behöver vänta
+    clean_up_later([d = std::shared_ptr<Impl>(std::move(d_))]() mutable { d.reset(); });
+}
 
 bool VideoSource::open(const std::string& path, std::string& error) {
     Impl& d = *d_;

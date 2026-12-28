@@ -12,6 +12,11 @@ enum class Continue { None, AutoContinue, AutoFollow };
 enum class Fit { Fit, Fill, Stretch, Native };
 enum class Curve { Linear, SCurve, Exponential };
 enum class StopMode { Target, All };
+// Vad som händer med det som redan spelar när cuen startar. Bild: samma utgång och lager. Ljud: andra ljud-cuer.
+enum class Join { Default, Crossfade, Above, Below };         // Default = visningens inställning
+enum class SecondTrigger { StartAgain, Nothing, Stop, StopNow, Restart };   // cuen startas medan den redan spelar
+enum class Others { None, List, All };                        // cuer som stoppas när den här startar
+enum class MidiType { NoteOn, Control, Program };
 enum class KeyOut { Off, External, Internal };   // DeckLink: bara bild, key + fill på två utgångar, eller kortets egen keyer
 
 const char* type_name(CueType t);
@@ -19,6 +24,15 @@ const char* continue_name(Continue c);
 bool is_visual(CueType t);
 bool has_audio(CueType t);
 bool has_target(CueType t);
+
+struct MidiMessage { MidiType type = MidiType::NoteOn; int channel = 1, number = 0, value = 0; };
+struct MidiTrigger {
+    bool on = false;
+    MidiType type = MidiType::NoteOn;
+    int channel = 0;                     // 1..16, 0 = alla
+    int number = 60;
+    int value = -1;                      // -1 = vilket värde som helst (Control: när det når 64)
+};
 
 struct Cue {
     uint32_t id = 0;                     // fast id, ändras aldrig (fade- och stopp-cuer pekar hit)
@@ -55,6 +69,24 @@ struct Cue {
     double rotation = 0;                 // grader
     double duration = 0;                 // bild/text/NDI: 0 = tills den stoppas
 
+    // Övergång från det som redan spelar
+    Join join = Join::Default;
+    double crossfade_time = 0;           // 0 = visningens tid
+
+    // Triggers: det som startar cuen utom GO, och vad starten gör med annat
+    std::string hotkey;                  // "Ctrl+F5", tom = ingen
+    MidiTrigger midi;
+    bool clock_on = false;
+    int clock_time = 20 * 3600;          // sekunder efter midnatt
+    int clock_days = 127;                // bit 0 = måndag
+    SecondTrigger second = SecondTrigger::StartAgain;
+    bool second_on_release = false;      // att släppa tangenten eller noten räknas som en andra start
+    Others stop_others = Others::None;
+    double stop_others_time = 1.0;
+    bool duck = false;                   // sänk ljudet i andra cuer medan den här spelar
+    double duck_db = -12;
+    double duck_time = 0.5;
+
     // Text
     std::string text = "Text";
     std::string font;                    // tom = systemets typsnitt
@@ -83,6 +115,17 @@ struct Cue {
 };
 using CuePtr = std::shared_ptr<Cue>;
 
+// En del av en virtuell utgång, och var den hamnar på en riktig utgång.
+struct Region {
+    int output = 0;                      // index i Workspace::outputs, aldrig en virtuell utgång
+    bool enabled = true;
+    int x = 0, y = 0, w = 1920, h = 1080;                     // delen av den virtuella utgången, i dess bildpunkter
+    double corner[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};   // bildens hörn på skärmen: övre vänster, övre höger, nedre höger, nedre vänster. 1 = hela skärmen
+    int blend[4] = {0, 0, 0, 0};         // mjuk kant: vänster, överkant, höger, nederkant, i den virtuella utgångens bildpunkter
+    double gamma = 2.2;                  // projektorns, för den mjuka kanten
+    double brightness = 1.0;
+};
+
 struct Output {
     std::string name = "Output 1";
     int display = 1;                     // skärm-index (0 = huvudskärmen, där kontrollfönstret ligger, -1 = ingen skärm)
@@ -92,6 +135,10 @@ struct Output {
     bool test_pattern = false;
     float background[3] = {0, 0, 0};
     bool transparent = false;            // ingen bakgrund: tomma ytor är genomskinliga (för key/fill och NDI med alfa)
+    bool stage = false;                  // virtuell utgång: visas genom sina områden på andra utgångar
+    std::vector<Region> regions;
+    double delay_ms = 0;                 // bilden visas så här mycket senare, för att skärmar med olika fördröjning ska gå lika
+    static constexpr double MAX_DELAY_MS = 500;
     bool send_audio = true;              // skicka med ljudmixen till NDI och DeckLink
 
     bool ndi = false;
@@ -115,10 +162,20 @@ FrameRate frame_rate(const std::string& name);  // okänt namn = 50
 struct Settings {
     std::string audio_device;            // tom = standard
     double master_db = 0;
+    bool crossfade = true;               // nästa cue tonar över från det som spelar i samma lager
+    double crossfade_time = 1.0;
     double panic_fade = 1.0;             // Stoppa allt tonar ut så här länge (sekunder). Två tryck = direkt.
     bool vsync = true;
     bool show_perf = false;
 };
+
+bool has_triggers(const Cue& c);
+// previous = förra värdet från samma kontroll (Control), så att en ratt inte startar cuen om och om igen.
+bool midi_matches(const MidiTrigger& t, const MidiMessage& m, int previous);
+bool clock_matches(const Cue& c, int seconds_of_day, int weekday);   // weekday 0 = måndag
+std::string clock_text(int seconds_of_day);                          // "20:00:00"
+bool clock_from_text(const std::string& s, int& seconds_of_day);     // "20:00" eller "20:00:00"
+std::string midi_text(const MidiTrigger& t);
 
 double db_to_gain(double db);
 double gain_to_db(double gain);

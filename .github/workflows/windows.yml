@@ -82,6 +82,10 @@ jobs:
           cp "$MINGW_PREFIX"/bin/SDL3.dll prov/app/ 2>/dev/null || true
           GALLIUM_DRIVER=llvmpipe "prov/app/WL Cue.exe" --selftest prov/selftest.wlcue --seconds 40 --shot prov/utgang.ppm | tee prov/selftest.txt
           grep -q "result 0" prov/selftest.txt
+      - name: Fotografera en övergång mellan två cuer
+        run: GALLIUM_DRIVER=llvmpipe python tests/crossfade_test.py "prov/app/WL Cue.exe" prov/overgang
+      - name: Fotografera en virtuell utgång
+        run: GALLIUM_DRIVER=llvmpipe python tests/mapping_test.py "prov/app/WL Cue.exe" prov/mappning
       - name: Konvertera till WLC1 med programmet självt
         run: |
           mkdir -p prov/konvertering

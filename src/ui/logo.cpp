@@ -60,12 +60,16 @@ std::vector<uint8_t> logo_pixels(int size) {
 }
 
 void set_window_icon(SDL_Window* w) {
+#if defined(_WIN32)
+    (void)w;                   // SDL tar ikonen ur programfilen (resources/windows/wlcue.ico)
+#else
     static std::vector<uint8_t> px = logo_pixels(256);
     if (!w || px.empty()) return;
     if (SDL_Surface* s = SDL_CreateRGBSurfaceWithFormatFrom(px.data(), 256, 256, 32, 256 * 4, SDL_PIXELFORMAT_RGBA32)) {
         SDL_SetWindowIcon(w, s);
         SDL_FreeSurface(s);
     }
+#endif
 }
 
 GLuint logo_texture(int size) {

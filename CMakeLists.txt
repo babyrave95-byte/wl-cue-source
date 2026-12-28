@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 # Versionen står bara här. Programmet, .exe-filens egenskaper och zip-filens namn hämtar den härifrån,
 # och paketeringen stannar om website/info.json har en annan version.
-project(WLCue VERSION 0.3.0 LANGUAGES C CXX)
+project(WLCue VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -113,8 +113,10 @@ target_link_libraries(wlcue-transcode PUBLIC wlcue-codec)
 add_executable(wlcue
     src/main.cpp
     src/app.cpp
+    src/triggers.cpp
     src/media/video_source.cpp
     src/media/audio_source.cpp
+    src/media/cleanup.cpp
     src/media/probe.cpp
     src/audio/mixer.cpp
     src/io/ndi.cpp
@@ -125,14 +127,17 @@ add_executable(wlcue
     src/render/window_present.cpp
     src/show/cue.cpp
     src/show/workspace.cpp
+    src/show/mapping.cpp
     src/show/engine.cpp
     src/ui/ui.cpp
+    src/ui/mapping_window.cpp
     src/ui/theme.cpp
     src/ui/logo.cpp
     src/ui/dialogs.cpp
     src/perf/perf_monitor.cpp
     src/control/control_server.cpp
     src/control/remote.cpp
+    src/control/midi.cpp
     src/control/countdown.cpp
     src/convert/converter.cpp
     src/convert/process.cpp
@@ -180,11 +185,29 @@ add_custom_command(TARGET wlcue POST_BUILD
 # Test av visningsmodellen (cuer, sparning, GO-logik) utan grafik och ljudkort.
 add_executable(wlcue-model-test
     tests/model_test.cpp
+    src/control/midi.cpp
     src/show/cue.cpp
+    src/show/mapping.cpp
     src/show/workspace.cpp)
 target_include_directories(wlcue-model-test PRIVATE src ${json_SOURCE_DIR}/include)
 enable_testing()
 add_test(NAME wlcue-model-test COMMAND wlcue-model-test)
+
+# Test av motorn: övergångar, lager, triggers och stopp. Mixern går utan ljudkort, på systemtiden.
+add_executable(wlcue-engine-test
+    tests/engine_test.cpp
+    src/show/cue.cpp
+    src/show/workspace.cpp
+    src/show/engine.cpp
+    src/audio/mixer.cpp
+    src/media/video_source.cpp
+    src/media/audio_source.cpp
+    src/media/cleanup.cpp
+    src/media/probe.cpp
+    src/io/ndi.cpp)
+target_include_directories(wlcue-engine-test PRIVATE src third_party/ndi ${json_SOURCE_DIR}/include)
+target_link_libraries(wlcue-engine-test PRIVATE wlcue-codec PkgConfig::FFMPEG PkgConfig::SDL2 ${CMAKE_DL_LIBS})
+add_test(NAME wlcue-engine-test COMMAND wlcue-engine-test)
 
 # Test av NDI och DeckLink. DeckLink körs mot ett låtsat kort (bara Linux), NDI hoppas över om runtimen inte finns.
 add_executable(wlcue-io-test tests/io_test.cpp src/io/ndi.cpp src/io/decklink.cpp)
@@ -192,6 +215,9 @@ target_include_directories(wlcue-io-test PRIVATE src third_party/ndi third_party
 target_link_libraries(wlcue-io-test PRIVATE wlcue-codec PkgConfig::FFMPEG ${CMAKE_DL_LIBS})
 if(WIN32)
     target_link_libraries(wlcue-io-test PRIVATE ole32 oleaut32 uuid)
+endif()
+if(WIN32)
+    target_link_libraries(wlcue-model-test PRIVATE winmm)
 endif()
 add_test(NAME wlcue-audio-tap-test COMMAND wlcue-io-test tap)
 add_test(NAME wlcue-ndi-test COMMAND wlcue-io-test ndi)

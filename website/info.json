@@ -1,9 +1,16 @@
 {
   "name": "WL Cue",
   "description": "Free cue player for shows on Windows. Plays video, audio, images and text from a cue list, with several screens, NDI and DeckLink.",
-  "icon": { "file": "wlcue.png", "width": 600, "height": 450 },
+  "icon": { "file": "wlcue-icon.webp", "width": 400, "height": 400 },
   "intro": "A cue player for shows and events. Build a list of video, audio, images and text, and press GO.",
   "versions": [
+    { "version": "0.4.0", "date": "2026-12-28", "news": [
+      "The next cue crossfades from the one that is playing. Turn it off for the show or for a cue",
+      "Spread one picture over several screens with a virtual output, and map it with corners, rotation and soft edges",
+      "Start a cue with a key, a MIDI note or at a time of day, and choose what happens to the other cues",
+      "Press S to stop only the selected cue, and more keys that work as in QLab",
+      "Play a cue on top of or under the others in the same layer"
+    ] },
     { "version": "0.3.0", "date": "2026-12-28", "news": [
       "Asks to convert videos to WLC1 when you add them, and shows how long it takes and how big the file gets",
       "WL Timer can count down the running cue",
@@ -38,6 +45,9 @@
       { "list": [
         "Cues for video, audio, images, text, fades, stops, groups, waits and notes",
         "Waiting times, auto-continue and auto-follow between cues",
+        "Crossfade between cues, for picture and sound",
+        "Virtual outputs that cover several screens, with corner pinning, edge blending and a delay for each screen",
+        "Start cues with GO, a key, MIDI or at a time of day",
         "Several screens, with layers, transparency, position, scale and rotation for each cue",
         "The next cue is loaded in advance, so GO starts it at once",
         "Converts videos to WLC1 for lighter playback, while you keep working",
@@ -70,6 +80,9 @@
         ["Space", "GO"],
         ["Esc", "Fade out and stop everything. Press twice to stop at once"],
         ["P", "Pause or continue everything"],
+        ["S", "Stop only the selected cue. Press twice to stop it at once"],
+        ["V", "Start the selected cue"],
+        ["Shift+P", "Pause or continue the selected cue"],
         ["Up and Down", "Move standby to another cue"],
         ["Ctrl+L", "Turn the outputs on the screens on or off"],
         ["Ctrl+Shift+P", "Show the performance panel"]
@@ -82,7 +95,7 @@
       "Open the folder and start WL Cue.exe. It needs the other files in the folder.",
       "If a blue warning appears, click More info and then Run anyway. It appears because the app is not registered with Microsoft."
     ] },
-    "The program is new. It has been tested on one Windows laptop with two screens and NDI, but not with a real DeckLink card. Try it on your own computer before you use it in a show."
+    "The program is new. It has been tested on one Windows laptop with two screens and NDI, but not with projectors, a MIDI device or a real DeckLink card. Try it on your own computer before you use it in a show."
   ],
   "footer": "Free software under the GNU GPL, version 3 or later. [Source code](https://github.com/babyrave95-byte/wl-cue-source)\nNDI® is a registered trademark of Vizrt NDI AB. [ndi.video](https://ndi.video)"
 }

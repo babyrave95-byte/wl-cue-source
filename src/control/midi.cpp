@@ -1,0 +1,110 @@
+#include "control/midi.h"
+#include <chrono>
+#include <utility>
+#include <mutex>
+
+#if defined(_WIN32)
+#include <windows.h>
+#include <mmsystem.h>
+#endif
+
+namespace control {
+
+bool decode_midi(uint32_t data, MidiEvent& out) {
+    const int status = int(data & 0xFF), a = int(data >> 8 & 0x7F), b = int(data >> 16 & 0x7F);
+    out = {};
+    out.message.channel = (status & 0x0F) + 1;
+    out.message.number = a;
+    out.message.value = b;
+    switch (status & 0xF0) {
+        case 0x80: out.release = true; return true;
+        case 0x90: out.release = b == 0; return true;    // anslag 0 betyder att noten släpptes
+        case 0xB0: out.message.type = show::MidiType::Control; return true;
+        case 0xC0: out.message.type = show::MidiType::Program; out.message.value = 0; return true;
+        default: return false;
+    }
+}
+
+#if defined(_WIN32)
+
+struct MidiIn::Impl {
+    std::mutex m;                        // kön: fylls av Windows MIDI-tråd
+    std::vector<MidiEvent> events;
+    std::vector<HMIDIIN> open;
+    std::string names, failed;
+    UINT devices = 0;
+    bool on = false;
+    std::chrono::steady_clock::time_point next{};
+
+    static void CALLBACK received(HMIDIIN, UINT msg, DWORD_PTR self, DWORD_PTR data, DWORD_PTR) {
+        MidiEvent e;
+        if (msg != MIM_DATA || !decode_midi(uint32_t(data), e)) return;
+        auto* d = reinterpret_cast<Impl*>(self);
+        std::lock_guard<std::mutex> lock(d->m);
+        if (d->events.size() < 1000) d->events.push_back(e);
+    }
+
+    void close() {
+        for (HMIDIIN h : open) { midiInStop(h); midiInReset(h); midiInClose(h); }
+        open.clear();
+        names.clear();
+        failed.clear();
+    }
+
+    void start() {
+        close();
+        devices = midiInGetNumDevs();
+        for (UINT i = 0; i < devices; ++i) {
+            MIDIINCAPSW caps{};
+            std::string name = "MIDI " + std::to_string(i + 1);
+            if (midiInGetDevCapsW(i, &caps, sizeof caps) == MMSYSERR_NOERROR) {
+                char utf8[128] = {};
+                if (WideCharToMultiByte(CP_UTF8, 0, caps.szPname, -1, utf8, sizeof utf8, nullptr, nullptr) > 0) name = utf8;
+            }
+            HMIDIIN h = nullptr;
+            const bool ok = midiInOpen(&h, i, DWORD_PTR(&Impl::received), DWORD_PTR(this), CALLBACK_FUNCTION) == MMSYSERR_NOERROR;
+            std::string& list = ok ? names : failed;
+            list += (list.empty() ? "" : ", ") + name;
+            if (ok) { open.push_back(h); midiInStart(h); }
+        }
+    }
+};
+
+MidiIn::MidiIn() : d_(new Impl) {}
+MidiIn::~MidiIn() { d_->close(); }
+
+void MidiIn::want(bool on) {
+    if (!on) {
+        if (d_->on) { d_->close(); d_->on = false; }
+        return;
+    }
+    const auto t = std::chrono::steady_clock::now();
+    if (d_->on && t < d_->next) return;
+    d_->next = t + std::chrono::seconds(2);
+    if (!d_->on || midiInGetNumDevs() != d_->devices) { d_->on = true; d_->start(); }
+}
+
+std::string MidiIn::status() const {
+    if (!d_->on) return "";
+    if (d_->names.empty() && d_->failed.empty()) return "No MIDI device is connected";
+    std::string s = d_->names.empty() ? "" : "Listening to " + d_->names;
+    if (!d_->failed.empty()) s += (s.empty() ? "" : ". ") + d_->failed + " is used by another program";
+    return s;
+}
+
+#else
+
+struct MidiIn::Impl { std::mutex m; std::vector<MidiEvent> events; };
+MidiIn::MidiIn() : d_(new Impl) {}
+MidiIn::~MidiIn() = default;
+void MidiIn::want(bool) {}
+std::string MidiIn::status() const { return "MIDI works in the Windows version"; }
+
+#endif
+
+std::vector<MidiEvent> MidiIn::take() {
+    std::lock_guard<std::mutex> lock(d_->m);
+    return std::exchange(d_->events, {});
+}
+
+}

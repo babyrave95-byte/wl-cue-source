@@ -176,6 +176,14 @@ struct WindowPresenter::Impl {
     }
 };
 
+void keep_inactive(SDL_Window* window) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!window || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WINDOWS) return;
+    const HWND hwnd = info.info.win.window;
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_NOACTIVATE);
+}
+
 WindowPresenter::WindowPresenter() : d_(new Impl) {}
 WindowPresenter::~WindowPresenter() = default;
 
@@ -238,6 +246,7 @@ void WindowPresenter::end(SDL_Window* window, bool wait) {
 
 #else
 
+void keep_inactive(SDL_Window*) {}
 struct WindowPresenter::Impl {};
 WindowPresenter::WindowPresenter() = default;
 WindowPresenter::~WindowPresenter() = default;

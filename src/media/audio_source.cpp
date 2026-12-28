@@ -1,4 +1,5 @@
 #include "media/audio_source.h"
+#include "media/cleanup.h"
 #include "media/probe.h"
 #include "wlc2_ffmpeg.h"
 #include "wlc2_stream.h"
@@ -249,7 +250,10 @@ struct AudioSource::Impl {
 };
 
 AudioSource::AudioSource() : d_(new Impl) {}
-AudioSource::~AudioSource() = default;
+AudioSource::~AudioSource() {
+    d_->quit = true;           // sluta avkoda nu, stäng sedan utan att den som släpper ljudet behöver vänta
+    clean_up_later([d = std::shared_ptr<Impl>(std::move(d_))]() mutable { d.reset(); });
+}
 
 bool AudioSource::open(const std::string& path, int track, std::string& error) {
     Impl& d = *d_;

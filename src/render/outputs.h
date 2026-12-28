@@ -3,6 +3,7 @@
 // och/eller skickas till NDI och DeckLink.
 #include "io/video_sink.h"
 #include "render/copy_pool.h"
+#include "render/delay_line.h"
 #include "render/gpu.h"
 #include "render/window_present.h"
 #include "show/engine.h"
@@ -72,6 +73,7 @@ private:
     struct SinkSlot {
         std::unique_ptr<io::VideoSink> sink;
         std::shared_ptr<audio::AudioTap> tap;
+        double tap_delay = 0;            // sekunder, utan utgångens egen fördröjning
         std::string config, wanted;      // det som körs, och det som är inställt
         Uint64 wanted_since = 0;
         Readback rb;
@@ -86,6 +88,13 @@ private:
     audio::Mixer* mixer_ = nullptr;
     uint64_t pace_seen_ = 0;
     std::vector<Painter::Target> targets_;
+    // Utgångar med fördröjning: de senaste bilderna, och vilken av dem som skickas ut.
+    struct Delayed { DelayLine line; std::vector<Painter::Target> slots; int shown = -1; int w = 0, h = 0; };
+    std::vector<Delayed> delayed_;
+    void delay(show::Workspace& ws);
+    void free_delayed(Delayed& d);
+    const Painter::Target& sent(size_t o) const;   // bilden som går till skärm, NDI och DeckLink
+    std::vector<Painter::Target> mix_;   // per utgång: ett lager som är mitt i en övergång
     std::vector<Win> wins_;
     std::map<uint64_t, Layer> layers_;   // per spelande instans
     SDL_GLContext ctx_ = nullptr;

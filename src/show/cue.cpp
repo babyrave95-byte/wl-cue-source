@@ -1,6 +1,7 @@
 #include "show/cue.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 namespace show {
 
@@ -32,6 +33,46 @@ const char* continue_name(Continue c) {
 bool is_visual(CueType t) { return t == CueType::Video || t == CueType::Image || t == CueType::Text || t == CueType::Ndi; }
 bool has_audio(CueType t) { return t == CueType::Audio || t == CueType::Video || t == CueType::Ndi; }
 bool has_target(CueType t) { return t == CueType::Fade || t == CueType::Stop; }
+
+bool has_triggers(const Cue& c) { return !c.hotkey.empty() || c.midi.on || c.clock_on; }
+
+bool midi_matches(const MidiTrigger& t, const MidiMessage& m, int previous) {
+    if (!t.on || t.type != m.type || t.number != m.number || (t.channel && t.channel != m.channel)) return false;
+    if (t.type == MidiType::Program) return true;
+    if (t.value >= 0) return t.value == m.value && (t.type != MidiType::Control || previous != m.value);
+    return t.type == MidiType::NoteOn || (m.value >= 64 && previous < 64);
+}
+
+bool clock_matches(const Cue& c, int seconds, int weekday) {
+    return c.clock_on && c.clock_time == seconds && (c.clock_days >> weekday & 1);
+}
+
+std::string clock_text(int s) {
+    char buf[16];
+    s = std::clamp(s, 0, 86399);
+    std::snprintf(buf, sizeof buf, "%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+    return buf;
+}
+
+bool clock_from_text(const std::string& s, int& out) {
+    int h = 0, m = 0, sec = 0, used = 0;
+    const int n = std::sscanf(s.c_str(), "%2d%*1[:.]%2d%n", &h, &m, &used);
+    if (n != 2) return false;
+    if (size_t(used) < s.size()) {
+        int more = 0;
+        if (std::sscanf(s.c_str() + used, "%*1[:.]%2d%n", &sec, &more) != 1 || size_t(used + more) != s.size()) return false;
+    }
+    if (h < 0 || h > 23 || m < 0 || m > 59 || sec < 0 || sec > 59) return false;
+    out = h * 3600 + m * 60 + sec;
+    return true;
+}
+
+std::string midi_text(const MidiTrigger& t) {
+    std::string s = t.type == MidiType::NoteOn ? "Note " : t.type == MidiType::Control ? "Control " : "Program ";
+    s += std::to_string(t.number);
+    if (t.value >= 0 && t.type != MidiType::Program) s += " = " + std::to_string(t.value);
+    return s + (t.channel ? ", channel " + std::to_string(t.channel) : "");
+}
 
 const std::vector<FrameRate>& frame_rates() {
     static const std::vector<FrameRate> r = {{"23.98", 24000, 1001}, {"24", 24, 1}, {"25", 25, 1}, {"29.97", 30000, 1001},

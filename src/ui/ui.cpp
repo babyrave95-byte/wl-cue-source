@@ -6,6 +6,8 @@
 #include "render/gl_api.h"
 #include "ui/dialogs.h"
 #include "ui/logo.h"
+#include "ui/mapping_window.h"
+#include "show/mapping.h"
 #include "ui/theme.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -227,6 +229,38 @@ void draw_header(App& app) {
     ImGui::EndChild();
 }
 
+// ---------- snabbknappar för tomma cuer ----------
+
+struct NewCue { const char* name; const char* key; CueType t; };
+const NewCue NEW_CUES[] = {{"Video", "Ctrl+1", CueType::Video}, {"Audio", "Ctrl+2", CueType::Audio}, {"Image", "Ctrl+3", CueType::Image},
+                           {"Text", "Ctrl+4", CueType::Text}, {"Fade", "Ctrl+5", CueType::Fade}, {"Stop", "Ctrl+6", CueType::Stop},
+                           {"Group", "Ctrl+7", CueType::Group}, {"Wait", "Ctrl+8", CueType::Wait}, {"Memo", "Ctrl+9", CueType::Memo},
+                           {"NDI input", "Ctrl+0", CueType::Ndi}};
+
+void draw_quick_row(App& app) {
+    // Kvadratiska knappar med tecknet stort och namnet under.
+    const float side = 54 * app.ui_scale, gap = 6 * app.ui_scale, pad = 6 * app.ui_scale;
+    ImGui::BeginChild("quick", ImVec2(0, side + 2 * pad), ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+    ImGui::SetCursorPos(ImVec2(pad + 2 * app.ui_scale, pad));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
+    bool first = true;
+    for (const auto& n : NEW_CUES) {
+        if (!first) ImGui::SameLine(0, gap);
+        first = false;
+        if (ImGui::Button((std::string("##new") + n.name).c_str(), ImVec2(side, side))) app.add_cue(n.t);
+        const ImVec2 at = ImGui::GetItemRectMin();
+        auto centred = [&](ImFont* font, float size, const char* text, float middle) {
+            const ImVec2 t = font->CalcTextSizeA(size, FLT_MAX, 0, text);
+            dl->AddText(font, size, ImVec2(std::floor(at.x + (side - t.x) / 2), std::floor(at.y + middle * app.ui_scale - t.y / 2)), col, text);
+        };
+        centred(font_big, 24 * app.ui_scale, type_icon(n.t), 20);
+        centred(ImGui::GetFont(), 12 * app.ui_scale, n.t == CueType::Ndi ? "NDI" : n.name, 42);
+        tooltip((std::string("New empty cue: ") + n.name + " (" + n.key + ")").c_str());
+    }
+    ImGui::EndChild();
+}
+
 // ---------- cuelistan ----------
 
 void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
@@ -258,8 +292,8 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
     }
     if (ImGui::BeginPopupContextItem("row")) {
         app.selected = c->id;
-        if (ImGui::MenuItem("Start this cue")) eng.start(c);
-        if (ImGui::MenuItem("Stop this cue", nullptr, false, running)) eng.stop(c, 0);
+        if (ImGui::MenuItem("Start this cue", "V")) eng.start(c);
+        if (ImGui::MenuItem("Stop this cue", "S", false, running)) eng.stop_cue(c->id);
         if (ImGui::MenuItem("Set as standby")) eng.set_playhead(c->id);
         ImGui::Separator();
         if (ImGui::MenuItem("Duplicate", "Ctrl+D")) app.duplicate_selected();
@@ -283,7 +317,7 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
 
     // Namn med typ och indrag
     ImGui::TableSetColumnIndex(2);
-    ImGui::Indent(float(depth) * 18.0f * app.ui_scale);
+    if (depth > 0) ImGui::Indent(float(depth) * 38.0f * app.ui_scale);   // Indent(0) är ImGuis eget steg, inte noll
     if (c->type == CueType::Group) {
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
         if (ImGui::SmallButton(c->expanded ? "▾" : "▸")) c->expanded = !c->expanded;
@@ -301,7 +335,15 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
     if (missing && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", c->file.empty() ? "No file chosen" : ("Missing file: " + c->file).c_str());
     if (no_source && ImGui::IsItemHovered()) ImGui::SetTooltip("No NDI source chosen");
     if (no_target && ImGui::IsItemHovered()) ImGui::SetTooltip("No target cue");
-    ImGui::Unindent(float(depth) * 18.0f * app.ui_scale);
+    if (show::has_triggers(*c)) {
+        std::string t = c->hotkey;
+        if (c->midi.on) t += (t.empty() ? "" : "  ") + show::midi_text(c->midi);
+        if (c->clock_on) t += (t.empty() ? "" : "  ") + show::clock_text(c->clock_time);
+        ImGui::SameLine(0, 12 * app.ui_scale);
+        ImGui::TextColored(color::standby, "%s", t.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Also starts with this, see Triggers");
+    }
+    if (depth > 0) ImGui::Unindent(float(depth) * 38.0f * app.ui_scale);
 
     // Mål / fil
     ImGui::TableSetColumnIndex(3);
@@ -318,9 +360,11 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
 
     ImGui::PushFont(font_mono);
     ImGui::TableSetColumnIndex(4);
+    if (show::is_visual(c->type)) ImGui::TextDisabled("%d", c->layer);
+    ImGui::TableSetColumnIndex(5);
     if (c->pre_wait > 0) ImGui::TextUnformatted(fmt_time(c->pre_wait).c_str());
     // Handlingens längd eller förlopp
-    ImGui::TableSetColumnIndex(5);
+    ImGui::TableSetColumnIndex(6);
     double len = -1;
     switch (c->type) {
         case CueType::Audio:
@@ -350,10 +394,10 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
     } else if (c->type != CueType::Group && c->type != CueType::Memo) {
         ImGui::TextUnformatted(fmt_time(len).c_str());
     }
-    ImGui::TableSetColumnIndex(6);
+    ImGui::TableSetColumnIndex(7);
     if (c->post_wait > 0) ImGui::TextUnformatted(fmt_time(c->post_wait).c_str());
     ImGui::PopFont();
-    ImGui::TableSetColumnIndex(7);
+    ImGui::TableSetColumnIndex(8);
     if (c->cont == show::Continue::AutoContinue) ImGui::TextColored(color::accent, "↓");
     else if (c->cont == show::Continue::AutoFollow) ImGui::TextColored(color::accent, "↧");
     if (c->cont != show::Continue::None && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", show::continue_name(c->cont));
@@ -367,13 +411,14 @@ void draw_cue_list(App& app, ImVec2 size) {
     ImGui::BeginChild("cuelist", size, ImGuiChildFlags_None);
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH |
                                   ImGuiTableFlags_Resizable | ImGuiTableFlags_SizingStretchProp;
-    if (ImGui::BeginTable("cues", 8, flags)) {
+    if (ImGui::BeginTable("cues", 9, flags)) {
         const float s = app.ui_scale;
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, 18 * s);
         ImGui::TableSetupColumn("Cue", ImGuiTableColumnFlags_WidthFixed, 50 * s);
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch, 3.0f);
         ImGui::TableSetupColumn("Target / file", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("Layer", ImGuiTableColumnFlags_WidthFixed, 44 * s);
         ImGui::TableSetupColumn("Pre", ImGuiTableColumnFlags_WidthFixed, 56 * s);
         ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed, 80 * s);
         ImGui::TableSetupColumn("Post", ImGuiTableColumnFlags_WidthFixed, 56 * s);
@@ -428,6 +473,8 @@ void draw_active(App& app, ImVec2 size) {
         if (i->state == show::RunState::Paused) label += "  paused";
         if (i->ndi && !i->ndi->connected()) label += "  no signal";
         if (i->stop_fade > 0) label += "  fading out";
+        else if (i->leaving_to) label += "  crossfading out";
+        else if (i->crossfade > 0 && i->mix < 1) label += "  crossfading in";
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram, i->state == show::RunState::Paused ? color::paused : color::running);
         ImGui::ProgressBar(std::clamp(frac, 0.0f, 1.0f), ImVec2(-80 * app.ui_scale, 0), label.c_str());
         ImGui::PopStyleColor();
@@ -465,7 +512,8 @@ void draw_previews(App& app, ImVec2 size) {
         const float h = w * float(ph) / float(pw);
         const ImVec2 p = ImGui::GetCursorScreenPos();
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        if (out.has_alpha()) {
+        if (out.stage) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(0, 0, 0, 255));
+        else if (out.has_alpha()) {
             // Rutmönster där utgången är genomskinlig.
             const float c = 10 * app.ui_scale;
             dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(44, 47, 52, 255));
@@ -479,7 +527,7 @@ void draw_previews(App& app, ImVec2 size) {
         dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
         ImGui::GetWindowDrawList()->AddRect(p, ImVec2(p.x + w, p.y + h), u32(out.enabled ? color::accent : color::muted, 0.6f));
         const double fps = app.outputs.output_fps(o);
-        ImGui::TextDisabled("%s  %dx%d  %s%s", out.name.c_str(), out.width, out.height, out.display < 0 ? "no screen" : ("display " + std::to_string(out.display + 1)).c_str(),
+        ImGui::TextDisabled("%s  %dx%d  %s%s", out.name.c_str(), out.width, out.height, out.stage ? ("virtual, " + std::to_string(out.regions.size()) + (out.regions.size() == 1 ? " area" : " areas")).c_str() : out.display < 0 ? "no screen" : ("display " + std::to_string(out.display + 1)).c_str(),
                             app.outputs.live() && fps > 0 ? ("  " + std::to_string(int(std::lround(fps))) + " fps").c_str() : "");
         for (auto k : {render::Outputs::NDI, render::Outputs::DECKLINK})
             if (const auto* s = app.outputs.sink(o, k)) ImGui::TextColored(s->running() ? color::running : color::danger, "%s", s->status().c_str());
@@ -490,11 +538,18 @@ void draw_previews(App& app, ImVec2 size) {
 
 // ---------- inspektören ----------
 
+// Ett kortkommando kan ställa markören i ett fält (som i QLab: Q för namnet, E för pre-wait ...).
+void focus_if(App& app, const char* field) {
+    if (app.focus_field && !std::strcmp(app.focus_field, field)) { ImGui::SetKeyboardFocusHere(); app.focus_field = nullptr; }
+}
+
 void field_seconds(EditScope& e, const char* label, double& v, double max = 36000) {
     float f = float(v);
     label_column(label);
     ImGui::SetNextItemWidth(120);
     ImGui::PushID(label);
+    focus_if(e.app, label);
+    if (!std::strcmp(label, "Duration") || !std::strcmp(label, "Fade out") || !std::strcmp(label, "Wait for")) focus_if(e.app, "length");
     e.track(ImGui::DragFloat("##v", &f, 0.05f, 0.0f, float(max), "%.2f s"));
     ImGui::PopID();
     v = std::max(0.0, double(f));
@@ -513,6 +568,149 @@ void target_combo(App& app, EditScope& e, Cue& c) {
     }
 }
 
+// Vad som händer med det som redan spelar när cuen startar.
+void draw_join(App& app, EditScope& e, Cue& c) {
+    const float s = app.ui_scale;
+    const bool sound = c.type == CueType::Audio, show_on = app.ws.settings.crossfade;
+    label_column("When it starts");
+    ImGui::SetNextItemWidth(290 * s);
+    const std::string same = std::string("Same as the show: ") + (show_on ? "crossfade" : sound ? "play together" : "play on top");
+    const char* names[] = {same.c_str(), sound ? "Crossfade from other audio cues" : "Crossfade from the same layer", sound ? "Play together" : "Play on top of the same layer", "Play under the same layer"};
+    int join = int(c.join);
+    if (sound && c.join == show::Join::Below) join = int(show::Join::Above);
+    e.track(ImGui::Combo("##join", &join, names, sound ? 3 : 4));
+    c.join = show::Join(join);
+    tooltip(sound ? "Crossfade: other audio cues fade out while this one fades in. The sound of videos is not changed."
+                  : "Crossfade replaces what is playing on the same output and layer. Other layers are not changed.");
+    if (c.join == show::Join::Crossfade || (c.join == show::Join::Default && show_on)) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110 * s);
+        float t = float(c.crossfade_time);
+        char text[32];
+        std::snprintf(text, sizeof text, t > 0 ? "%%.2f s" : "%.2f s (show)", app.ws.settings.crossfade_time);
+        e.track(ImGui::DragFloat("##jt", &t, 0.05f, 0.0f, 60.0f, text));
+        c.crossfade_time = std::max(0.0f, t);
+        tooltip("Length of the crossfade. 0 = the same as the show.");
+    }
+}
+
+void draw_triggers(App& app, EditScope& e, const CuePtr& cp) {
+    Cue& c = *cp;
+    const float s = app.ui_scale;
+    const bool mine = app.learn_cue == c.id;
+    ImGui::TextColored(color::accent, "Start this cue with");
+    label_column("Key");
+    const bool key = mine && app.learn == App::Learn::Key;
+    if (ImGui::Button(key ? "Press a key…###key" : ((c.hotkey.empty() ? "Set key…" : c.hotkey) + "###key").c_str(), ImVec2(150 * s, 0))) {
+        app.learn = key ? App::Learn::None : App::Learn::Key;
+        app.learn_cue = c.id;
+    }
+    tooltip("Click and press the key, alone or with Ctrl, Alt or Shift. Esc cancels.\nIt works while WL Cue is the active program.");
+    if (!c.hotkey.empty()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Clear")) { app.checkpoint(); c.hotkey.clear(); }
+    }
+    label_column("MIDI");
+    e.track(ImGui::Checkbox("##midi", &c.midi.on));
+    ImGui::SameLine();
+    const bool note = mine && app.learn == App::Learn::Midi;
+    if (ImGui::Button(note ? "Press a note…###learn" : "Learn###learn", ImVec2(120 * s, 0))) {
+        app.learn = note ? App::Learn::None : App::Learn::Midi;
+        app.learn_cue = c.id;
+    }
+    tooltip("Click and press the note, button or pad on the MIDI device.");
+    if (c.midi.on) {
+        int type = int(c.midi.type), channel = c.midi.channel;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(100 * s);
+        e.track(ImGui::Combo("##mtype", &type, "Note\0Control\0Program\0"));
+        c.midi.type = show::MidiType(type);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(90 * s);
+        e.track(ImGui::InputInt("##mnum", &c.midi.number));
+        c.midi.number = std::clamp(c.midi.number, 0, 127);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(130 * s);
+        e.track(ImGui::SliderInt("##mch", &channel, 0, 16, channel ? "channel %d" : "any channel"));
+        c.midi.channel = std::clamp(channel, 0, 16);
+        if (c.midi.type != show::MidiType::Program) {
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(130 * s);
+            e.track(ImGui::SliderInt("##mval", &c.midi.value, -1, 127, c.midi.value < 0 ? "any value" : "value %d"));
+            c.midi.value = std::clamp(c.midi.value, -1, 127);
+            if (c.midi.type == show::MidiType::Control) tooltip("Any value: starts when the control goes from below 64 to 64 or more.");
+        }
+    }
+    if (c.midi.on || note) { label_column(""); ImGui::TextDisabled("%s", app.midi.status().c_str()); }
+    label_column("Time of day");
+    e.track(ImGui::Checkbox("##clock", &c.clock_on));
+    if (c.clock_on) {
+        static std::string typed;        // det som skrivs, tills det är en riktig tid
+        static uint32_t typing = 0;
+        std::string shown = typing == c.id ? typed : show::clock_text(c.clock_time);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(90 * s);
+        int time = c.clock_time;
+        input_text("##time", shown);
+        const bool active = ImGui::IsItemActive(), ended = ImGui::IsItemDeactivatedAfterEdit();
+        tooltip("24-hour clock, for example 19:30 or 19:30:00. WL Cue must be running with this show open.");
+        if (active) { typed = shown; typing = c.id; }
+        else if (typing == c.id) typing = 0;
+        if (ended) {
+            if (!show::clock_from_text(shown, time)) app.set_status(shown + " is not a time. Write it as 19:30 or 19:30:00");
+            else if (time != c.clock_time) { app.checkpoint(); c.clock_time = time; }
+        }
+        const char* days[] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
+        for (int d = 0; d < 7; ++d) {
+            const bool on = c.clock_days >> d & 1;
+            ImGui::SameLine(0, d ? 3 * s : -1);
+            ImGui::PushStyleColor(ImGuiCol_Text, on ? color::accent : color::muted);
+            if (ImGui::SmallButton(days[d])) { app.checkpoint(); c.clock_days ^= 1 << d; }
+            ImGui::PopStyleColor();
+        }
+    }
+    ImGui::Spacing();
+    ImGui::TextColored(color::accent, "If it is already playing");
+    label_column("Start again");
+    int second = int(c.second);
+    ImGui::SetNextItemWidth(290 * s);
+    e.track(ImGui::Combo("##second", &second, "Play it once more\0Do nothing\0Fade out and stop\0Stop at once\0Restart from the beginning\0"));
+    c.second = show::SecondTrigger(second);
+    if (c.second == show::SecondTrigger::Stop || c.second == show::SecondTrigger::StopNow) {
+        ImGui::SameLine();
+        e.track(ImGui::Checkbox("Also when the key is released", &c.second_on_release));
+        tooltip("The cue plays only while the key or the MIDI note is held down.");
+    }
+    ImGui::Spacing();
+    ImGui::TextColored(color::accent, "When this cue starts");
+    label_column("Stop others");
+    int others = int(c.stop_others);
+    ImGui::SetNextItemWidth(200 * s);
+    e.track(ImGui::Combo("##others", &others, "No\0Others in the same list\0All other cues\0"));
+    c.stop_others = show::Others(others);
+    if (c.stop_others != show::Others::None) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110 * s);
+        float t = float(c.stop_others_time);
+        e.track(ImGui::DragFloat("##ot", &t, 0.05f, 0.0f, 600.0f, "over %.2f s"));
+        c.stop_others_time = std::max(0.0f, t);
+    }
+    label_column("Lower others");
+    e.track(ImGui::Checkbox("##duck", &c.duck));
+    tooltip("Changes the sound of the other cues while this one plays, for example music under a voice.");
+    if (c.duck) {
+        float db = float(c.duck_db), t = float(c.duck_time);
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(150 * s);
+        e.track(ImGui::SliderFloat("##ddb", &db, -60.0f, 12.0f, "%.1f dB"));
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110 * s);
+        e.track(ImGui::DragFloat("##dt", &t, 0.05f, 0.0f, 60.0f, "over %.2f s"));
+        c.duck_db = db;
+        c.duck_time = std::max(0.0f, t);
+    }
+}
+
 void draw_inspector(App& app, ImVec2 size) {
     ImGui::BeginChild("inspector", size, ImGuiChildFlags_None);
     CuePtr cp = app.ws.find(app.selected);
@@ -527,10 +725,12 @@ void draw_inspector(App& app, ImVec2 size) {
     ImGui::TextColored(color::accent, "%s %s", type_icon(c.type), show::type_name(c.type));
     ImGui::SameLine();
     ImGui::SetNextItemWidth(60 * s);
+    focus_if(app, "number");
     e.track(input_text("##number", c.number));
     tooltip("Cue number");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - 260 * s));
+    focus_if(app, "name");
     e.track(input_text("##name", c.name));
     tooltip("Cue name");
     ImGui::SameLine();
@@ -541,7 +741,11 @@ void draw_inspector(App& app, ImVec2 size) {
     tooltip("Row colour (black = none)");
 
     if (ImGui::BeginTabBar("tabs")) {
-        if (ImGui::BeginTabItem("Basics")) {
+        // Fliken där fältet finns måste vara öppen först.
+        const char* want = app.focus_field;
+        const bool to_length = want && !std::strcmp(want, "length");
+        const ImGuiTabItemFlags length_tab = to_length ? ImGuiTabItemFlags_SetSelected : 0;
+        if (ImGui::BeginTabItem("Basics", nullptr, want && !to_length ? ImGuiTabItemFlags_SetSelected : 0)) {
             field_seconds(e, "Pre-wait", c.pre_wait);
             tooltip("Delay between GO and the action");
             field_seconds(e, "Post-wait", c.post_wait);
@@ -551,8 +755,21 @@ void draw_inspector(App& app, ImVec2 size) {
             int cont = int(c.cont);
             e.track(ImGui::Combo("##cont", &cont, "Do not continue\0Auto-continue (start next)\0Auto-follow (when done)\0"));
             c.cont = show::Continue(cont);
+            if (show::is_visual(c.type)) {
+                label_column("Layer");
+                ImGui::SetNextItemWidth(120 * s);
+                e.track(ImGui::InputInt("##layer", &c.layer));
+                ImGui::SameLine();
+                ImGui::TextDisabled("higher is on top");
+            }
+            if (show::is_visual(c.type) || c.type == CueType::Audio) draw_join(app, e, c);
             label_column("Notes");
+            focus_if(app, "notes");
             e.track(input_text("##notes", c.notes, ImGuiInputTextFlags_Multiline, ImVec2(-1, 70 * s)));
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Triggers")) {
+            draw_triggers(app, e, cp);
             ImGui::EndTabItem();
         }
         const bool media = c.type == CueType::Audio || c.type == CueType::Video || c.type == CueType::Image;
@@ -645,20 +862,21 @@ void draw_inspector(App& app, ImVec2 size) {
             field_seconds(e, "Fade in", c.fade_in, 600);
             ImGui::EndTabItem();
         }
-        if (show::is_visual(c.type) && ImGui::BeginTabItem("Picture")) {
+        if (show::is_visual(c.type) && ImGui::BeginTabItem("Picture", nullptr, length_tab)) {
             label_column("Output");
             ImGui::SetNextItemWidth(200 * s);
             const char* outname = c.output >= 0 && c.output < int(app.ws.outputs.size()) ? app.ws.outputs[size_t(c.output)].name.c_str() : "(missing)";
             if (ImGui::BeginCombo("##out", outname)) {
                 for (size_t o = 0; o < app.ws.outputs.size(); ++o)
-                    if (ImGui::Selectable(app.ws.outputs[o].name.c_str(), c.output == int(o))) { app.checkpoint(); c.output = int(o); }
+                    if (ImGui::Selectable((app.ws.outputs[o].name + (app.ws.outputs[o].stage ? "  (virtual)" : "") + "##" + std::to_string(o)).c_str(), c.output == int(o))) { app.checkpoint(); c.output = int(o); }
+                ImGui::Separator();
+                if (ImGui::Selectable("New virtual output…")) { const int o = new_virtual_output(app); c.output = o; }
                 ImGui::EndCombo();
             }
-            label_column("Layer");
-            ImGui::SetNextItemWidth(120 * s);
-            e.track(ImGui::InputInt("##layer", &c.layer));
-            ImGui::SameLine();
-            ImGui::TextDisabled("higher is on top");
+            if (c.output >= 0 && c.output < int(app.ws.outputs.size()) && app.ws.outputs[size_t(c.output)].stage) {
+                ImGui::SameLine();
+                if (ImGui::Button("Map to screens…")) { app.mapping_output = c.output; app.mapping_window = true; }
+            }
             label_column("Opacity");
             float op = float(c.opacity);
             ImGui::SetNextItemWidth(260 * s);
@@ -720,7 +938,7 @@ void draw_inspector(App& app, ImVec2 size) {
             e.track(ImGui::Combo("##align", &c.text_align, "Left\0Centre\0Right\0"));
             ImGui::EndTabItem();
         }
-        if (c.type == CueType::Fade && ImGui::BeginTabItem("Fade")) {
+        if (c.type == CueType::Fade && ImGui::BeginTabItem("Fade", nullptr, length_tab)) {
             target_combo(app, e, c);
             field_seconds(e, "Duration", c.fade_time, 3600);
             label_column("Curve");
@@ -750,7 +968,7 @@ void draw_inspector(App& app, ImVec2 size) {
             e.track(ImGui::Checkbox("Stop the target", &c.stop_when_done));
             ImGui::EndTabItem();
         }
-        if (c.type == CueType::Stop && ImGui::BeginTabItem("Stop")) {
+        if (c.type == CueType::Stop && ImGui::BeginTabItem("Stop", nullptr, length_tab)) {
             label_column("Stop");
             int mode = int(c.stop_mode);
             ImGui::SetNextItemWidth(200 * s);
@@ -760,7 +978,7 @@ void draw_inspector(App& app, ImVec2 size) {
             field_seconds(e, "Fade out", c.fade_time, 600);
             ImGui::EndTabItem();
         }
-        if (c.type == CueType::Wait && ImGui::BeginTabItem("Wait")) {
+        if (c.type == CueType::Wait && ImGui::BeginTabItem("Wait", nullptr, length_tab)) {
             field_seconds(e, "Wait for", c.wait_time);
             ImGui::TextDisabled("Use with auto-follow to time the next cue.");
             ImGui::EndTabItem();
@@ -773,6 +991,10 @@ void draw_inspector(App& app, ImVec2 size) {
         }
         ImGui::EndTabBar();
     }
+    // Fliken öppnas först i nästa bildruta. Finns fältet inte alls ska kommandot inte ligga kvar.
+    static int waited = 0;
+    waited = app.focus_field ? waited + 1 : 0;
+    if (waited > 3) app.focus_field = nullptr;
     if (e.changed) app.update_title();
     ImGui::EndChild();
 }
@@ -882,11 +1104,16 @@ void draw_outputs_window(App& app) {
             ImGui::SetNextItemWidth(220);
             e.track(input_text("##name", out.name));
             label_column("Screen");
+            if (out.stage) {
+                if (ImGui::Button("Map to screens…")) { app.mapping_output = int(o); app.mapping_window = true; }
+                ImGui::SameLine();
+                ImGui::TextDisabled("virtual output, %d area(s)", int(out.regions.size()));
+            }
             ImGui::SetNextItemWidth(300);
             const std::string cur = out.display < 0 ? "No screen (NDI or DeckLink only)" : out.display < int(disp.size())
                 ? std::to_string(out.display + 1) + ": " + disp[size_t(out.display)].name + " (" + std::to_string(disp[size_t(out.display)].w) + "x" + std::to_string(disp[size_t(out.display)].h) + ")"
                 : std::to_string(out.display + 1) + ": not connected";
-            if (ImGui::BeginCombo("##disp", cur.c_str())) {
+            if (!out.stage && ImGui::BeginCombo("##disp", cur.c_str())) {
                 if (ImGui::Selectable("No screen (NDI or DeckLink only)", out.display < 0)) { app.checkpoint(); out.display = -1; }
                 for (const auto& d : disp) {
                     const std::string n = std::to_string(d.index + 1) + ": " + d.name + " (" + std::to_string(d.w) + "x" + std::to_string(d.h) +
@@ -906,12 +1133,23 @@ void draw_outputs_window(App& app) {
             out.width = std::clamp(res[0], 16, 16384);
             out.height = std::clamp(res[1], 16, 16384);
             label_column("Window");
-            e.track(ImGui::Checkbox("Full screen", &out.fullscreen));
-            tooltip("Covers the whole screen. On the control screen the output always opens as a window.");
-            ImGui::SameLine();
+            if (!out.stage) {
+                e.track(ImGui::Checkbox("Full screen", &out.fullscreen));
+                tooltip("Covers the whole screen. On the control screen the output always opens as a window.");
+                ImGui::SameLine();
+            }
             e.track(ImGui::Checkbox("Enabled", &out.enabled));
             ImGui::SameLine();
             ImGui::Checkbox("Test pattern", &out.test_pattern);
+            if (!out.stage) {
+                label_column("Delay");
+                float ms = float(out.delay_ms);
+                ImGui::SetNextItemWidth(220);
+                const bool later = ImGui::DragFloat("##delay", &ms, 0.5f, 0, float(show::Output::MAX_DELAY_MS), "%.0f ms", ImGuiSliderFlags_AlwaysClamp);
+                e.track(later);
+                if (later) out.delay_ms = std::round(ms);
+                tooltip("Shows everything on this output this much later, so that screens with different delay match");
+            }
             label_column("Background");
             ImGui::BeginDisabled(out.has_alpha());
             e.track(ImGui::ColorEdit3("##bg", out.background, ImGuiColorEditFlags_NoInputs));
@@ -934,8 +1172,7 @@ void draw_outputs_window(App& app) {
                 ImGui::SameLine(ImGui::GetWindowWidth() - 90 * app.ui_scale);
                 if (ImGui::SmallButton("Remove")) {
                     app.checkpoint();
-                    app.ws.outputs.erase(app.ws.outputs.begin() + ptrdiff_t(o));
-                    app.ws.for_each([&](const CuePtr& c, int) { if (c->output >= int(o) && c->output > 0) --c->output; });
+                    show::remove_output(app.ws, o);
                     ImGui::PopID();
                     break;
                 }
@@ -951,6 +1188,9 @@ void draw_outputs_window(App& app) {
             if (out.display < int(disp.size()) && out.display > 0) { out.width = disp[size_t(out.display)].w; out.height = disp[size_t(out.display)].h; }
             app.ws.outputs.push_back(out);
         }
+        ImGui::SameLine();
+        if (ImGui::Button("Add virtual output")) new_virtual_output(app);
+        tooltip("One large picture that is spread over several screens");
         ImGui::SameLine();
         ImGui::TextDisabled("%d screen(s) connected", int(disp.size()));
     }
@@ -1192,6 +1432,16 @@ void draw_settings_window(App& app) {
         ImGui::SetNextItemWidth(160);
         e.track(ImGui::DragFloat("##pf", &pf, 0.05f, 0.0f, 30.0f, "%.2f s"));
         app.ws.settings.panic_fade = pf;
+        label_column("Crossfade");
+        e.track(ImGui::Checkbox("##xf", &app.ws.settings.crossfade));
+        tooltip("A cue crossfades from what is playing on the same layer. Audio cues crossfade from other audio cues.\nEach cue can be set to do something else, under Basics.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(130);
+        ImGui::BeginDisabled(!app.ws.settings.crossfade);
+        float xt = float(app.ws.settings.crossfade_time);
+        e.track(ImGui::DragFloat("##xt", &xt, 0.05f, 0.0f, 60.0f, xt > 0 ? "%.2f s" : "cut"));
+        app.ws.settings.crossfade_time = std::max(0.0f, xt);
+        ImGui::EndDisabled();
         float gi = float(app.engine->min_go_interval);
         label_column("GO protection");
         ImGui::SetNextItemWidth(160);
@@ -1231,6 +1481,13 @@ void draw_about(App& app) {
         ImGui::BulletText("Space  GO");
         ImGui::BulletText("Esc  Stop all (fade), twice = stop now");
         ImGui::BulletText("P  Pause / resume all");
+        ImGui::BulletText("S  Stop the selected cue (fade), twice = stop now");
+        ImGui::BulletText("V  Start the selected cue, without moving standby");
+        ImGui::BulletText("Shift+P  Pause / resume the selected cue");
+        ImGui::BulletText("Home / End  Standby to the first / last cue");
+        ImGui::BulletText("N, Q, O  Edit number, name, notes");
+        ImGui::BulletText("E, D, W  Edit pre-wait, duration, post-wait");
+        ImGui::BulletText("C  Change how the cue continues");
         ImGui::BulletText("Up / Down  Move standby");
         ImGui::BulletText("Ctrl+Up / Ctrl+Down  Move the selected cue");
         ImGui::BulletText("Ctrl+L  Outputs live on screens");
@@ -1425,12 +1682,7 @@ void draw_menu(App& app) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Cue")) {
-        struct Item { const char* name; const char* key; CueType t; };
-        const Item items[] = {{"Video", "Ctrl+1", CueType::Video}, {"Audio", "Ctrl+2", CueType::Audio}, {"Image", "Ctrl+3", CueType::Image},
-                              {"Text", "Ctrl+4", CueType::Text}, {"Fade", "Ctrl+5", CueType::Fade}, {"Stop", "Ctrl+6", CueType::Stop},
-                              {"Group", "Ctrl+7", CueType::Group}, {"Wait", "Ctrl+8", CueType::Wait}, {"Memo", "Ctrl+9", CueType::Memo},
-                              {"NDI input", "Ctrl+0", CueType::Ndi}};
-        for (const auto& it : items)
+        for (const auto& it : NEW_CUES)
             if (ImGui::MenuItem((std::string(type_icon(it.t)) + "  " + it.name).c_str(), it.key)) app.add_cue(it.t);
         ImGui::EndMenu();
     }
@@ -1440,12 +1692,20 @@ void draw_menu(App& app) {
         if (ImGui::MenuItem("Pause all", "P")) app.engine->pause_all();
         if (ImGui::MenuItem("Resume all")) app.engine->resume_all();
         ImGui::Separator();
+        const bool sel = app.ws.find(app.selected) != nullptr;
+        if (ImGui::MenuItem("Start selected cue", "V", false, sel)) app.engine->start(app.ws.find(app.selected));
+        if (ImGui::MenuItem("Stop selected cue", "S", false, sel)) app.stop_selected();
+        if (ImGui::MenuItem("Pause selected cue", "Shift+P", false, sel)) app.pause_selected();
+        ImGui::Separator();
+        if (ImGui::MenuItem("Crossfade to the next cue", nullptr, app.ws.settings.crossfade)) { app.checkpoint(); app.ws.settings.crossfade = !app.ws.settings.crossfade; }
+        ImGui::Separator();
         bool live = app.outputs.live();
         if (ImGui::MenuItem("Outputs live on screens", "Ctrl+L", &live)) app.outputs.set_live(live);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Window")) {
         ImGui::MenuItem("Outputs…", nullptr, &app.outputs_window);
+        ImGui::MenuItem("Mapping…", nullptr, &app.mapping_window);
         ImGui::MenuItem("Settings…", nullptr, &app.settings_window);
         if (ImGui::MenuItem("Conversions…", nullptr, app.convert_window, !app.converter.items().empty())) app.convert_window = true;
         ImGui::MenuItem("Performance", "Ctrl+Shift+P", &app.perf_open);
@@ -1463,7 +1723,23 @@ void handle_keys(App& app) {
     auto pressed = [](ImGuiKey k) { return ImGui::IsKeyPressed(k, false); };
     if (pressed(ImGuiKey_Space)) app.engine->go();
     if (pressed(ImGuiKey_Escape)) app.panic();
-    if (!ctrl && pressed(ImGuiKey_P)) {
+    if (app.confirm_discard || ImGui::GetTopMostPopupModal()) return;
+    if (const CuePtr c = app.ws.find(app.selected); c && !ctrl && !io.KeyAlt) {
+        if (pressed(ImGuiKey_S)) app.stop_selected();
+        if (pressed(ImGuiKey_V)) app.engine->start(c);
+        if (shift && pressed(ImGuiKey_P)) app.pause_selected();
+        if (pressed(ImGuiKey_N)) app.focus_field = "number";
+        if (pressed(ImGuiKey_Q)) app.focus_field = "name";
+        if (pressed(ImGuiKey_O)) app.focus_field = "notes";
+        if (pressed(ImGuiKey_E)) app.focus_field = "Pre-wait";
+        if (pressed(ImGuiKey_W)) app.focus_field = "Post-wait";
+        if (pressed(ImGuiKey_D) && (c->type == CueType::Fade || c->type == CueType::Stop || c->type == CueType::Wait ||
+                                    (show::is_visual(c->type) && c->type != CueType::Video))) app.focus_field = "length";
+        if (pressed(ImGuiKey_C)) { app.checkpoint(); c->cont = show::Continue((int(c->cont) + 1) % 3); }
+    }
+    if (!ctrl && pressed(ImGuiKey_Home) && !app.ws.cues.empty()) { app.engine->set_playhead(app.ws.cues.front()->id); app.selected = app.engine->playhead; }
+    if (!ctrl && pressed(ImGuiKey_End) && !app.ws.cues.empty()) { app.engine->set_playhead(app.ws.cues.back()->id); app.selected = app.engine->playhead; }
+    if (!ctrl && !shift && pressed(ImGuiKey_P)) {
         bool any_running = false;
         for (const auto& i : app.engine->instances()) any_running = any_running || i->state == show::RunState::Running;
         if (any_running) app.engine->pause_all(); else app.engine->resume_all();
@@ -1523,6 +1799,7 @@ void draw(App& app) {
     ImGui::PopStyleVar();
     draw_menu(app);
     draw_header(app);
+    draw_quick_row(app);
 
     const float s = app.ui_scale;
     const float status_h = 30 * s;
@@ -1547,6 +1824,7 @@ void draw(App& app) {
     ImGui::End();
 
     draw_outputs_window(app);
+    draw_mapping_window(app);
     draw_settings_window(app);
     draw_convert_window(app);
     draw_convert_quit(app);
@@ -1565,6 +1843,16 @@ bool save_output_shot(App& app, size_t output, const std::string& path) {
     f << "P6\n" << w << " " << h << "\n255\n";
     for (size_t i = 0; i < size_t(w) * h; ++i) f.write(reinterpret_cast<const char*>(&rgba[i * 4]), 3);
     return bool(f);
+}
+
+std::string missing_icon() {
+    for (const auto& n : NEW_CUES) {
+        unsigned int c = 0;
+        ImTextCharFromUtf8(&c, type_icon(n.t), nullptr);
+        for (ImFont* f : {ImGui::GetIO().FontDefault, font_big})
+            if (!f->FindGlyphNoFallback(ImWchar(c))) return n.name;
+    }
+    return {};
 }
 
 }

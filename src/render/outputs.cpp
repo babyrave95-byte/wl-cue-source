@@ -42,6 +42,10 @@ void Outputs::shutdown() {
     layers_.clear();
     for (auto& t : targets_) painter.free_target(t);
     targets_.clear();
+    for (auto& d : delayed_) free_delayed(d);
+    delayed_.clear();
+    for (auto& t : mix_) painter.free_target(t);
+    mix_.clear();
     painter.shutdown();
 }
 
@@ -113,11 +117,17 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
         if (!it->second.seen) { it->second.pic.release(); it = layers_.erase(it); }
         else ++it;
     }
-    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.inst->cue->layer < b.inst->cue->layer; });
+    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { 
+        return a.inst->cue->layer != b.inst->cue->layer ? a.inst->cue->layer < b.inst->cue->layer : a.inst->order < b.inst->order;
+    });
 
     drawn_ = 0;
     targets_.resize(ws.outputs.size());
-    for (size_t o = 0; o < ws.outputs.size(); ++o) {
+    mix_.resize(std::max(mix_.size(), ws.outputs.size()));
+    // De virtuella utgångarna först, eftersom de andra visar delar av dem.
+    std::vector<size_t> turn;
+    for (bool stage : {true, false}) for (size_t o = 0; o < ws.outputs.size(); ++o) if (ws.outputs[o].stage == stage) turn.push_back(o);
+    for (const size_t o : turn) {
         const show::Output& out = ws.outputs[o];
         Painter::Target& t = targets_[o];
         painter.ensure_target(t, out.width, out.height);
@@ -126,6 +136,10 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
         if (out.has_alpha()) glClearColor(0, 0, 0, 0);
         else glClearColor(out.background[0], out.background[1], out.background[2], 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
+        if (!out.stage)
+            for (size_t s = 0; s < ws.outputs.size(); ++s)
+                if (ws.outputs[s].stage && ws.outputs[s].enabled)
+                    for (const auto& r : ws.outputs[s].regions) if (r.output == int(o)) painter.draw_region(targets_[s], r, t.w, t.h);
         if (out.test_pattern) {
             // Testbild: rutnät, färgfält och mittkors, för att rikta projektorer.
             const float bars[8][4] = {{1,1,1,1},{1,1,0,1},{0,1,1,1},{0,1,0,1},{1,0,1,1},{1,0,0,1},{0,0,1,1},{0,0,0,1}};
@@ -136,10 +150,18 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
             for (int y = 0; y <= 9; ++y) painter.fill(0, float(t.h) * float(y) / 9.0f - 1, float(t.w), 2, grid, t.w, t.h);
             painter.fill(float(t.w) / 2 - 2, 0, 4, float(t.h), cross, t.w, t.h);
             painter.fill(0, float(t.h) / 2 - 2, float(t.w), 4, cross, t.w, t.h);
+            // Virtuell utgång: ram runt varje område, så att skarvarna går att rikta.
+            const float frame[4] = {1, 0.75f, 0.1f, 1};
+            for (const auto& r : out.regions) {
+                const float x = float(r.x), y = float(r.y), w = float(r.w), h = float(r.h), n = 4;
+                painter.fill(x, y, w, n, frame, t.w, t.h);
+                painter.fill(x, y + h - n, w, n, frame, t.w, t.h);
+                painter.fill(x, y, n, h, frame, t.w, t.h);
+                painter.fill(x + w - n, y, n, h, frame, t.w, t.h);
+            }
         }
-        for (const Item& it : items) {
+        auto draw = [&](const Item& it, float amount, bool add) {
             const show::Cue& c = *it.inst->cue;
-            if (c.output != int(o) || !it.layer->pic.valid) continue;
             const Picture& p = it.layer->pic;
             float w = float(p.width), h = float(p.height);
             const float ow = float(t.w), oh = float(t.h);
@@ -158,15 +180,86 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
             q.x = (ow - w) * 0.5f + float(c.pos_x);
             q.y = (oh - h) * 0.5f - float(c.pos_y);
             q.rotation = float(c.rotation);
-            q.opacity = float(it.inst->out_opacity);
-            painter.draw(p, q, t.w, t.h);
+            q.opacity = float(it.inst->out_opacity) * amount;
+            painter.draw(p, q, t.w, t.h, add);
             ++drawn_;
+        };
+        // Ett lager i taget. Mitt i en övergång blandas det gamla och det nya för sig, i ett eget bildmål. Då blir det varken
+        // mörkare halvvägs eller en kant där bilderna är olika stora eller genomskinliga.
+        std::vector<Item> layer;
+        for (size_t from = 0, to = 0; from < items.size(); from = to) {
+            layer.clear();
+            bool mixing = false;
+            for (; to < items.size() && items[to].inst->cue->layer == items[from].inst->cue->layer; ++to) {
+                if (items[to].inst->cue->output != int(o) || !items[to].layer->pic.valid) continue;
+                layer.push_back(items[to]);
+                mixing = mixing || items[to].inst->mix < 1;
+            }
+            size_t k = 0;
+            // Det som ligger underst i lagret och inte ersätts är inte med i övergången.
+            for (; k < layer.size() && (!mixing || (!layer[k].inst->leaving_to && layer[k].inst->mix >= 1)); ++k) draw(layer[k], 1, false);
+            if (k == layer.size()) continue;
+            painter.ensure_target(mix_[o], t.w, t.h);
+            glBindFramebuffer(GL_FRAMEBUFFER, mix_[o].fbo);
+            glViewport(0, 0, t.w, t.h);
+            glClearColor(0, 0, 0, 0);
+            glClear(GL_COLOR_BUFFER_BIT);
+            for (; k < layer.size(); ++k) {
+                const float x = float(layer[k].inst->mix);
+                if (x < 1) painter.dim(1 - x, t.w, t.h);
+                draw(layer[k], x, x < 1);
+            }
+            glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
+            glViewport(0, 0, t.w, t.h);
+            painter.draw_target(mix_[o], t.w, t.h);
         }
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     if (query_ok_) { glEndQuery(GL_TIME_ELAPSED); query_turn_ ^= 1; }
+    delay(ws);
     uploaded_ = 0;
     for (auto& [k, l] : layers_) uploaded_ += l.pic.upload_bytes;
+}
+
+void Outputs::free_delayed(Delayed& d) {
+    for (auto& t : d.slots) painter.free_target(t);
+    d = Delayed{};
+}
+
+const Painter::Target& Outputs::sent(size_t o) const {
+    if (o < delayed_.size() && delayed_[o].shown >= 0) return delayed_[o].slots[size_t(delayed_[o].shown)];
+    return targets_[o];
+}
+
+// Sparar bilden som just ritades för utgångar med fördröjning, och väljer den som ska skickas ut nu.
+void Outputs::delay(show::Workspace& ws) {
+    for (size_t o = ws.outputs.size(); o < delayed_.size(); ++o) free_delayed(delayed_[o]);
+    delayed_.resize(ws.outputs.size());
+    const double now = double(SDL_GetPerformanceCounter()) / double(SDL_GetPerformanceFrequency());
+    for (size_t o = 0; o < ws.outputs.size(); ++o) {
+        const show::Output& out = ws.outputs[o];
+        const Painter::Target& t = targets_[o];
+        Delayed& d = delayed_[o];
+        if (d.shown >= 0 && (out.delay_ms <= 0 || out.stage || !out.enabled || d.w != t.w || d.h != t.h)) free_delayed(d);
+        if (out.delay_ms <= 0 || out.stage || !out.enabled || !t.fbo) continue;
+        d.w = t.w;
+        d.h = t.h;
+        // Högst 1 GB per utgång: en halv sekund i 4K och 60 bilder per sekund. Räcker det inte sparas var annan bild.
+        const int most = int((int64_t(1) << 30) / (int64_t(t.w) * t.h * 4));
+        const int slot = d.line.push(now, out.delay_ms / 1000, most);
+        if (slot >= 0) {
+            d.slots.resize(std::max(d.slots.size(), size_t(slot) + 1));
+            painter.ensure_target(d.slots[size_t(slot)], t.w, t.h);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, d.slots[size_t(slot)].fbo);
+            glBlitFramebuffer(0, 0, t.w, t.h, 0, 0, t.w, t.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        }
+        d.shown = d.line.show(now, out.delay_ms / 1000);
+        // Efter en sänkning finns det platser över: lämna tillbaka minnet, men behåll de två som används härnäst.
+        const auto& free = d.line.free_slots();
+        for (size_t i = 0; i + 2 < free.size(); ++i) if (d.slots[size_t(free[i])].fbo) painter.free_target(d.slots[size_t(free[i])]);
+    }
 }
 
 void Outputs::set_live(bool live) {
@@ -180,7 +273,7 @@ int Outputs::preview_h(size_t o) const { return o < targets_.size() ? targets_[o
 
 bool Outputs::read_pixels(size_t o, std::vector<uint8_t>& rgba, int& w, int& h) {
     if (o >= targets_.size() || !targets_[o].fbo) return false;
-    const Painter::Target& t = targets_[o];
+    const Painter::Target& t = sent(o);
     w = t.w;
     h = t.h;
     rgba.resize(size_t(w) * h * 4);
@@ -255,7 +348,10 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
                 ww = 960; wh = int(960.0 * out.height / std::max(1, out.width));
                 x = di.x + 60 + int(o) * 40; y = di.y + 80 + int(o) * 40;
             }
+            // Kontrollfönstret behåller tangentbordet, både när bilden kommer upp och när någon klickar på den.
+            if (fullscreen) SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, "1");
             w.window = SDL_CreateWindow(("WL Cue - " + out.name).c_str(), x, y, ww, wh, flags);
+            if (fullscreen) { SDL_SetHint(SDL_HINT_WINDOW_NO_ACTIVATION_WHEN_SHOWN, "0"); keep_inactive(w.window); }
             ui::set_window_icon(w.window);
             w.presenter = std::make_unique<WindowPresenter>();
             w.display = d;
@@ -271,7 +367,7 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
         first_synced = first_synced || vsync;
         int dw = 0, dh = 0;
         SDL_GL_GetDrawableSize(w.window, &dw, &dh);
-        const Painter::Target& t = targets_[o];
+        const Painter::Target& t = sent(o);
         const GLuint screen = w.presenter->begin(w.window, dw, dh);
         glBindFramebuffer(GL_FRAMEBUFFER, screen);
         glViewport(0, 0, dw, dh);
@@ -398,6 +494,7 @@ void Outputs::send(show::Workspace& ws, audio::Mixer& mixer) {
                 if (out.send_audio) {
                     // Ljudet mixas innan det hörs, och bilden följer det som hörs. Avläsningen tar ytterligare ungefär en bild.
                     const double delay = mixer.latency_ms() / 1000.0 + (k == NDI ? 2.0 * rate.d / rate.n : 0.03);
+                    s.tap_delay = delay;
                     s.tap = std::make_shared<audio::AudioTap>(int(delay * audio::AudioTap::RATE));
                     mixer.add_tap(s.tap);
                 }
@@ -429,7 +526,8 @@ void Outputs::send(show::Workspace& ws, audio::Mixer& mixer) {
         const show::Output& out = ws.outputs[o];
         for (int k = 0; k < KINDS; ++k) {
             SinkSlot& s = sinks_[o][size_t(k)];
-            if (s.sink && s.sink->running()) read_back(s, targets_[o], out.has_alpha(), k == NDI ? out.ndi_straight : out.key_straight);
+            if (s.tap) s.tap->set_delay(int((s.tap_delay + out.delay_ms / 1000) * audio::AudioTap::RATE)); // ljudet följer bilden
+            if (s.sink && s.sink->running()) read_back(s, sent(o), out.has_alpha(), k == NDI ? out.ndi_straight : out.key_straight);
         }
     }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);

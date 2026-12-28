@@ -8,6 +8,9 @@
 
 namespace render {
 
+// Fönstret tar inte över tangentbord och mus när man klickar på det (Windows).
+void keep_inactive(SDL_Window* window);
+
 class WindowPresenter {
 public:
     WindowPresenter();
