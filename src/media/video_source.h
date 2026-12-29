@@ -25,6 +25,7 @@ public:
 
     // Öppnar filen och avkodar första bilden. false + error om det inte går.
     bool open(const std::string& path, std::string& error);
+    void set_light();                    // före open: en tråd med låg prioritet och ungefärliga bilder, för att inte störa det som spelar
     const MediaInfo& info() const;
     bool is_still() const;
 
@@ -32,7 +33,8 @@ public:
     void set_range(double in, double out, int loops);
     double lap_length() const;
     // Startar bakgrundsavkodningen från spelområdets början. Kan anropas i förväg så att kön hinner fyllas.
-    void prepare();
+    // 'from': så långt in i cuen (sekunder, varven medräknade) som uppspelningen ska börja.
+    void prepare(double from = 0);
     bool ready() const;                  // kön är fylld eller filen slut
     // Bilden som ska synas 't' sekunder efter att cuen startade. nullptr = ingen ny bild sedan förra anropet.
     FramePtr frame_at(double t);

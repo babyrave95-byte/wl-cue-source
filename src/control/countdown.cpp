@@ -121,7 +121,8 @@ static const char* type_of(CueType t) {
         case CueType::Stop: return "Stop";
         case CueType::Group: return "Group";
         case CueType::Wait: return "Wait";
-        case CueType::Memo: return "Memo";
+        case CueType::Memo:
+        case CueType::List: break;
     }
     return "Memo";
 }

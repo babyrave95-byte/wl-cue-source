@@ -6,6 +6,7 @@
 #include "control/remote.h"
 #include "convert/converter.h"
 #include "perf/perf_monitor.h"
+#include "media/probe.h"
 #include "render/outputs.h"
 #include "show/engine.h"
 #include "show/workspace.h"
@@ -13,6 +14,7 @@
 #include <ctime>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -21,6 +23,8 @@ struct App {
     SDL_GLContext ctx = nullptr;
     std::unique_ptr<render::WindowPresenter> presenter; // visar kontrollfönstret
     float ui_scale = 1.0f;
+    int list_size = 1;                   // cuelistans storlek, 0..3. Sparas för datorn, inte i visningen
+    void set_list_size(int size);
 
     show::Workspace ws;
     audio::Mixer mixer;
@@ -45,6 +49,8 @@ struct App {
     int control_port = 0;                // --control-port: egen port i tester, inget sparas
 
     uint32_t selected = 0;               // cuen som visas i inspektören
+    std::set<uint32_t> picked;           // alla markerade cuer, även 'selected'
+    std::vector<uint32_t> rows;          // raderna som syns i listan, uppifrån
     std::vector<std::string> undo, redo; // ögonblicksbilder av arbetsfilen (JSON)
     std::string undo_pending;            // läge innan en pågående ändring (t.ex. ett reglage som dras)
     bool perf_open = false;
@@ -70,7 +76,19 @@ struct App {
     void new_workspace();
     void open_workspace(const std::string& path);
     bool save_workspace(bool save_as);
-    void add_cue(show::CueType type);
+    struct Spot { uint32_t in = 0; int at = 0; };    // plats i en lista eller grupp
+    void add_cue(show::CueType type, const Spot* spot = nullptr);
+    void place(const std::vector<uint32_t>& ids, Spot spot);   // flytta cuer dit
+    void select(uint32_t id);            // bara den
+    void select_more(uint32_t id, bool range);       // range: alla rader fram till den, annars lägg till eller ta bort
+    void select_all();
+    bool is_picked(uint32_t id) const { return id == selected || picked.count(id) > 0; }
+    std::vector<show::CuePtr> selection() const;     // uppifrån, utan cuer som följer med en markerad grupp
+    void show_list(uint32_t id);
+    void add_list();
+    void delete_list(uint32_t id);
+    void replace_file(const show::CuePtr& c, const std::string& file);
+    void offer_convert(const show::CuePtr& c, const media::MediaInfo& info);
     void add_files(const std::vector<std::string>& files);
     void open_paths(const std::vector<std::string>& paths); // släppta filer: en arbetsfil öppnas, media läggs till
     void take_converted();               // låt cuerna spela de filer som blivit klara
@@ -80,6 +98,7 @@ struct App {
     void group_selected();
     void move_selected(int delta);
     void panic();
+    void start_selected();
     void stop_selected();
     void pause_selected();
     bool cue_key(const SDL_KeyboardEvent& e);   // true = tangenten startade en cue, eller valdes till en
@@ -98,6 +117,13 @@ struct App {
     std::string selftest_workspace;
     double selftest_seconds = 0;
     std::string selftest_shot;
+    // --script <fil>: musen, tangenterna och Outputs live styrs från en fil i stället för att GO trycks av sig själv.
+    // En rad per händelse: <sekund> move X Y | down | up | rdown | rup | key NAMN | hold NAMN | release NAMN | text T | live 0/1 | shot FIL | save FIL | replace FIL
+    struct Step { double at; std::string what, value; };
+    std::vector<Step> selftest_script;
+    size_t selftest_step = 0;
+    void run_script(double t);
+    std::string ui_shot;                 // spara kontrollfönstret hit efter den här bildrutan
     int selftest_result = 0;
     uint64_t selftest_frames = 0;
 };

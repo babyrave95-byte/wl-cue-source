@@ -12,6 +12,9 @@ extern "C" {
 #include <libavutil/imgutils.h>
 }
 
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
@@ -269,6 +272,14 @@ struct IndexEntry {
     int size = 0;
 };
 constexpr size_t QUEUE = 8;
+
+void low_priority() {
+#if defined(_WIN32)
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
+}
 enum class DecodeResult { Ok, End, Failed };
 
 // Byte-buffertar som återanvänds mellan bilderna. En 4K-bild i WLC1 är cirka 9 MB: en ny allokering per bild
@@ -640,7 +651,8 @@ struct VideoSource::Impl {
         dec = avcodec_alloc_context3(c);
         avcodec_parameters_to_context(dec, st->codecpar);
         dec->pkt_timebase = st->time_base;
-        dec->thread_count = 0;
+        dec->thread_count = light ? 1 : 0;
+        if (light) dec->skip_frame = AVDISCARD_NONREF;
         if (avcodec_open2(dec, c, nullptr) < 0) { error = "Could not open decoder"; return false; }
         return true;
     }
@@ -674,12 +686,13 @@ struct VideoSource::Impl {
     }
 
     void worker() {
+        if (light) low_priority();
         bool rewound = true; // första bilden efter en sökning: hoppa fram till 'in'
         while (!quit) {
             bool room, ended;
             {
                 std::lock_guard<std::mutex> q(queue_mtx);
-                room = queue.size() < QUEUE;
+                room = queue.size() < (light ? 1 : QUEUE);
                 ended = end;
             }
             if (!room || ended) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue; }
@@ -691,7 +704,7 @@ struct VideoSource::Impl {
             const bool past_out = r == DecodeResult::Ok && len > 0 && frame->pts >= in + len - 1e-6;
             if (r == DecodeResult::Ok && !past_out) {
                 // H.264 och liknande börjar vid nyckelbilden före 'in': kasta bilderna före.
-                if (frame->pts + frame->duration <= in + 1e-6) continue;
+                if (frame->pts + frame->duration <= in + (lap == first_lap ? first_offset : 0) + 1e-6) continue;
                 frame->at = std::max(0.0, frame->pts - in) + double(lap) * len;
                 rewound = false;
                 std::lock_guard<std::mutex> q(queue_mtx);
@@ -710,17 +723,27 @@ struct VideoSource::Impl {
         }
     }
 
-    void start_thread() {
+    bool light = false;
+    int64_t first_lap = 0;               // där uppspelningen börjar
+    double first_offset = 0;
+
+    void start_thread(double from) {
         stop_thread();
         {
             std::lock_guard<std::mutex> lock(media_mtx);
             std::lock_guard<std::mutex> q(queue_mtx);
             queue.clear();
             end = false;
-            lap = 0;
+            const double len = lap_len();
+            from = std::max(0.0, from);
+            first_lap = len > 0 ? int64_t(from / len) : 0;
+            if (loops > 0) first_lap = std::min<int64_t>(first_lap, loops - 1);
+            first_offset = std::max(0.0, from - double(first_lap) * len);
+            lap = decltype(lap)(first_lap);
+            last_at = 0;
             shown.reset();
             playhead = -1;
-            seek_file(in);
+            seek_file(in + first_offset);
         }
         thread = std::thread([this] { worker(); });
     }
@@ -753,6 +776,7 @@ bool VideoSource::open(const std::string& path, std::string& error) {
     return true;
 }
 
+void VideoSource::set_light() { d_->light = true; }
 const MediaInfo& VideoSource::info() const { return d_->info; }
 bool VideoSource::is_still() const { return d_->info.kind == FileKind::Image; }
 
@@ -765,9 +789,9 @@ void VideoSource::set_range(double in, double out, int loops) {
 
 double VideoSource::lap_length() const { return d_->lap_len(); }
 
-void VideoSource::prepare() {
+void VideoSource::prepare(double from) {
     if (is_still()) return;
-    d_->start_thread();
+    d_->start_thread(from);
 }
 
 bool VideoSource::ready() const {

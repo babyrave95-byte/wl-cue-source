@@ -27,6 +27,16 @@ function getActions({ data, send, warn }) {
     standbyset: { name: 'Standby: choose cue', options: [F.cue(data)], callback: async ({ options: o }, context) => send('standby.set', { cue: await say(context, o.cue) }) },
     standbyfirst: plain('Standby: go to the first cue', 'standby.first', {}),
 
+    // ---------- cue lists ----------
+    listshow: { name: 'Cue list: show', description: 'Changes the list in WL Cue. What plays goes on, and GO then follows this list', options: [F.cueList(data)], callback: async ({ options: o }, context) => send('list.show', { list: await say(context, o.list) }) },
+    listmove: { name: 'Cue list: show next or previous', options: [F.number('by', 'Steps (below 0 is to the left)', 1, -100, 100)], callback: ({ options: o }) => send('list.move', { by: Number(o.by) }) },
+    listgo: { name: 'Cue list: GO', description: 'Starts the standby cue in this list and moves on, without showing the list', options: [F.cueList(data)], callback: async ({ options: o }, context) => send('list.go', { list: await say(context, o.list) }) },
+    liststop: {
+      name: 'Cue list: stop', options: [F.cueList(data), fade],
+      callback: async ({ options: o }, context) => { const s = await num(context, o.fade, 'Fade out'); if (s !== null) send('list.stop', { list: await say(context, o.list), fade: s }) },
+    },
+    listpause: { name: 'Cue list: pause', options: [F.cueList(data), onOff], callback: async ({ options: o }, context) => send('list.pause', { list: await say(context, o.list), on: F.onOff(o.on) }) },
+
     // ---------- one cue ----------
     cuestart: { name: 'Cue: start', description: 'Starts this cue without moving standby', options: [F.cue(data)], callback: async ({ options: o }, context) => send('cue.start', { cue: await say(context, o.cue) }) },
     cuestop: {

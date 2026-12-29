@@ -22,7 +22,7 @@ public:
     int tracks() const;
     void set_range(double in, double out, int loops);
     double lap_length() const;            // ett varvs längd i sekunder efter set_range, 0 = okänd
-    void prepare();                       // börjar avkoda så att bufferten är full vid GO
+    void prepare(double from = 0);                       // börjar avkoda så att bufferten är full vid GO
     bool ready() const;
     // Läser upp till 'frames' stereosampel. Returnerar antalet som fanns. Anropas bara av mixern.
     int read(float* out, int frames) override;

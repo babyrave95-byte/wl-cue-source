@@ -1,6 +1,6 @@
 'use strict'
 const F = require('./fields')
-const { keyed } = require('./variables')
+const { keyed, keyedLists } = require('./variables')
 const { C } = F
 
 /** Ready-made buttons. `label` is the name of the connection, needed for variables in button texts. */
@@ -38,6 +38,21 @@ function getPresets(data, label) {
   add('s_down', 'Show', 'Standby down', 'Standby\\ndown', act('standbymove', { by: 1 }))
   add('s_first', 'Show', 'Standby to the first cue', 'Standby\\nfirst cue', act('standbyfirst'))
 
+  const lists = [...keyedLists(data)]
+  heading('q_h', 'Cue lists', 'Cue lists', lists.length ? 'Each list has its own standby. GO on a list starts its next cue without showing the list.' : 'Connect to WL Cue 0.5.1 or later to get buttons for each cue list.')
+  add('q_shown', 'Cue lists', 'The list that is shown. Dial: change list', `List\\n${v('list_name')}`, null, { left: act('listmove', { by: -1 }), right: act('listmove', { by: 1 }) })
+  add('q_prev', 'Cue lists', 'Show the previous list', 'Previous\\nlist', act('listmove', { by: -1 }))
+  add('q_next', 'Cue lists', 'Show the next list', 'Next\\nlist', act('listmove', { by: 1 }))
+  for (const [key, l] of lists) {
+    const ref = F.listRef(data, l), o = { list: ref }, name = l.name
+    const playing = fb('liststate', { ...o, state: 'playing' }, RUNNING), paused = fb('liststate', { ...o, state: 'paused' }, NEXT)
+    heading(`q_h_${key}`, 'Cue lists', name, '')
+    add(`q_show_${key}`, 'Cue lists', `Show ${name}`, name, act('listshow', o), { feedbacks: [fb('listshown', o, lit(C.blue))] })
+    add(`q_go_${key}`, 'Cue lists', `GO in ${name}`, `GO ${name}\\n${v(`${key}_standby`)}`, act('listgo', o), { bgcolor: C.go, color: C.white, feedbacks: [fb('listend', o, { color: C.dim })] })
+    add(`q_time_${key}`, 'Cue lists', `What plays in ${name}, and time left. Press to pause`, `${name}\\n${v(`${key}_current`)}\\n${v(`${key}_left`)}`, act('listpause', { ...o, on: 'toggle' }), { feedbacks: [playing, paused, fb('listbar', o)] })
+    add(`q_stop_${key}`, 'Cue lists', `Fade out ${name} in one second`, `Stop\\n${name}`, act('liststop', { ...o, fade: '1' }), { bgcolor: C.red, color: C.white })
+  }
+
   const time = [fb('timebar'), fb('anyplaying', {}, { color: C.white }), fb('timebelow', { seconds: 10 }, NEXT)]
   heading('t_h', 'Time', 'Time left', 'Follows the latest started cue that has an end. Turns amber for the last 10 seconds.')
   add('t_left', 'Time', 'Time left', v('current_left'), null, { size: '24', color: C.dim, feedbacks: time })
@@ -49,7 +64,11 @@ function getPresets(data, label) {
   const cues = [...keyed(data)].slice(0, 200)
   const cueButtons = (cat, prefix, title, info, make) => {
     heading(`${prefix}_h`, cat, title, cues.length ? info : 'Connect to WL Cue to get one button for each cue.')
-    for (const [key, c] of cues) make(`${prefix}_${key}`, cat, F.refOf(c), c, key)
+    let list
+    for (const [key, c] of cues) {
+      if (F.several(data) && c.list !== list) { list = c.list; heading(`${prefix}_h_${list}`, cat, F.listName(data, c), '') }
+      make(`${prefix}_${key}`, cat, F.refOf(data, c), c, key)
+    }
   }
   const looks = (cue) => [fb('cuecolour', { cue }), fb('cuedisarmed', { cue }, { color: C.dim }), fb('cuestandby', { cue }, { color: C.standby }), fb('cuestate', { cue, state: 'playing' }, RUNNING), fb('cuestate', { cue, state: 'paused' }, NEXT), fb('cuebar', { cue })]
   cueButtons('Cues: start', 'c', 'Start one cue', 'Press to start, press again to fade out in one second. Standby does not move. The buttons follow the cue number.', (id, cat, cue, c, key) =>

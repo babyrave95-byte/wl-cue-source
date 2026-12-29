@@ -81,17 +81,40 @@ static bool on_off(const json& a, bool now) {
     throw std::runtime_error("on must be true, false or toggle");
 }
 
-// Cuen med ett visst nummer. "#12" är cuen med id 12, för cuer utan nummer.
+static std::string trimmed(const std::string& s) {
+    const size_t from = s.find_first_not_of(' ');
+    return from == std::string::npos ? "" : s.substr(from, s.find_last_not_of(' ') - from + 1);
+}
+
+// Alla cuer i en lista, även de i grupper.
+static void walk(const CuePtr& list, const std::function<void(const CuePtr&, int)>& fn, int depth = 0) {
+    for (const auto& c : list->children) { fn(c, depth); walk(c, fn, depth + 1); }
+}
+
+// Listan med ett visst namn. "#12" är listan med id 12, och en siffra är listans plats bland flikarna.
+static CuePtr list_named(const App& app, const json& a) {
+    const auto it = a.find("list");
+    if (it == a.end() || !it->is_string()) throw std::runtime_error("list must be the name of a cue list");
+    const std::string s = trimmed(it->get<std::string>());
+    for (const auto& l : app.ws.lists) if (s[0] == '#' ? s == "#" + std::to_string(l->id) : s == trimmed(l->name)) return l;
+    for (size_t k = 0; k < app.ws.lists.size(); ++k) if (s == std::to_string(k + 1)) return app.ws.lists[k];
+    throw std::runtime_error("There is no cue list " + s);
+}
+
+// Cuen med ett visst nummer. "#12" är cuen med id 12, för cuer utan nummer. "Lista/3" är cue 3 i den listan, när flera listor har samma nummer.
 static CuePtr cue_of(const App& app, const json& a) {
     const auto it = a.find("cue");
     if (it == a.end() || !it->is_string()) throw std::runtime_error("cue must be a cue number");
-    std::string s = it->get<std::string>();
-    const size_t from = s.find_first_not_of(' ');
-    s = from == std::string::npos ? "" : s.substr(from, s.find_last_not_of(' ') - from + 1);
+    const std::string s = trimmed(it->get<std::string>());
     CuePtr found;
     app.ws.for_each([&](const CuePtr& c, int) {
         if (!found && !s.empty() && (s[0] == '#' ? s == "#" + std::to_string(c->id) : s == c->number)) found = c;
     });
+    for (const auto& l : app.ws.lists) {
+        const std::string name = trimmed(l->name) + "/";
+        if (found || s.size() <= name.size() || s.compare(0, name.size(), name) != 0) continue;
+        walk(l, [&](const CuePtr& c, int) { if (!found && s.substr(name.size()) == c->number) found = c; });
+    }
     if (!found) throw std::runtime_error("There is no cue " + s);
     return found;
 }
@@ -124,9 +147,28 @@ static void run(App& app, const std::string& cmd, const json& a, Clock::time_poi
         // on = pausat läge. Växla gör som tangenten P.
         if (on_off(a, !any_in(eng, RunState::Running))) eng.pause_all(); else eng.resume_all();
     }
-    else if (cmd == "standby.move") { eng.move_playhead(int(std::clamp(number(a, "by"), -10000.0, 10000.0))); app.selected = eng.playhead; }
-    else if (cmd == "standby.set") { eng.set_playhead(cue_of(app, a)->id); app.selected = eng.playhead; }
-    else if (cmd == "standby.first") { if (!app.ws.cues.empty()) { eng.set_playhead(app.ws.cues.front()->id); app.selected = eng.playhead; } }
+    else if (cmd == "standby.move") { eng.move_playhead(int(std::clamp(number(a, "by"), -10000.0, 10000.0))); app.select(eng.playhead); }
+    else if (cmd == "standby.set") { eng.set_playhead(cue_of(app, a)->id); app.select(eng.playhead); }
+    else if (cmd == "standby.first") { if (!app.ws.cues().empty()) { eng.set_playhead(app.ws.cues().front()->id); app.select(eng.playhead); } }
+    else if (cmd == "list.show") app.show_list(list_named(app, a)->id);
+    else if (cmd == "list.move") {
+        const auto& lists = app.ws.lists;
+        const double at = double(std::find(lists.begin(), lists.end(), app.ws.list()) - lists.begin());
+        app.show_list(lists[size_t(std::clamp(at + std::round(number(a, "by")), 0.0, double(lists.size() - 1)))]->id);
+    }
+    else if (cmd == "list.go") {
+        const CuePtr l = list_named(app, a);
+        if (!eng.standby_of(l->id)) throw std::runtime_error("No cue is standing by in " + l->name);
+        eng.go(l->id);
+    }
+    else if (cmd == "list.stop") eng.stop(list_named(app, a), std::clamp(number(a, "fade"), 0.0, 3600.0));
+    else if (cmd == "list.pause") {
+        const CuePtr l = list_named(app, a);
+        std::vector<show::InstancePtr> all;
+        for (const auto& i : eng.instances()) if (i->state != RunState::Done && app.ws.home_of(i->cue->id) == l) all.push_back(i);
+        const bool pause = on_off(a, !std::any_of(all.begin(), all.end(), [](const auto& i) { return i->state == RunState::Running; }));
+        for (const auto& i : all) if (i->state == (pause ? RunState::Running : RunState::Paused)) eng.toggle_pause(i);
+    }
     else if (cmd == "cue.start") {
         const CuePtr c = cue_of(app, a);
         if (!c->armed) throw std::runtime_error("Cue " + c->number + " is disarmed");
@@ -187,16 +229,19 @@ static std::string shorten(const std::string& s, size_t max) {
 }
 
 static json show_topic(const App& app) {
-    json cues = json::array(), outputs = json::array();
-    app.ws.for_each([&](const CuePtr& c, int depth) {
-        cues.push_back({{"id", c->id}, {"number", c->number}, {"name", c->name}, {"type", show::type_name(c->type)}, {"depth", depth},
+    json cues = json::array(), outputs = json::array(), lists = json::array();
+    for (const auto& l : app.ws.lists) {
+        lists.push_back({{"id", l->id}, {"name", l->name}});
+        walk(l, [&](const CuePtr& c, int depth) {
+        cues.push_back({{"id", c->id}, {"number", c->number}, {"name", c->name}, {"type", show::type_name(c->type)}, {"depth", depth}, {"list", l->id},
                         {"armed", c->armed}, {"notes", shorten(c->notes, 500)},
                         {"color", c->color[0] || c->color[1] || c->color[2] ? hex(c->color) : ""}});
-    });
+        });
+    }
     for (const auto& o : app.ws.outputs) outputs.push_back({{"name", o.name}, {"test", o.test_pattern}});
     std::string name = app.ws.path.empty() ? "Untitled" : media::utf8_filename(app.ws.path);
     if (name.size() > 6 && name.substr(name.size() - 6) == ".wlcue") name.resize(name.size() - 6);
-    return {{"type", "show"}, {"data", {{"name", name}, {"saved", !app.ws.path.empty()}, {"dirty", app.ws.dirty}, {"cues", cues}, {"outputs", outputs}}}};
+    return {{"type", "show"}, {"data", {{"name", name}, {"saved", !app.ws.path.empty()}, {"dirty", app.ws.dirty}, {"lists", lists}, {"cues", cues}, {"outputs", outputs}}}};
 }
 
 // Billig kontroll av om något i show_topic har ändrats, så att en lång cuelista inte skrivs om i onödan.
@@ -210,6 +255,7 @@ static uint64_t show_hash(const App& app) {
         add(&c->id, sizeof c->id); add(&c->type, sizeof c->type); add(&c->armed, sizeof c->armed); add(c->color, sizeof c->color);
         add(&depth, sizeof depth); str(c->number); str(c->name); str(c->notes);
     });
+    for (const auto& l : app.ws.lists) { const size_t n = l->children.size(); add(&l->id, sizeof l->id); add(&n, sizeof n); str(l->name); }
     for (const auto& o : app.ws.outputs) { str(o.name); add(&o.test_pattern, sizeof o.test_pattern); }
     return h;
 }
@@ -233,8 +279,10 @@ static json state_topic(const App& app) {
         }
         running.push_back(r);
     }
+    json lists = json::array();
+    for (const auto& l : app.ws.lists) lists.push_back({{"id", l->id}, {"standby", eng.standby_of(l->id)}});
     const bool error = !eng.last_error.empty() && t - eng.last_error_time < 8;     // lika länge som i statusraden
-    return {{"type", "state"}, {"data", {{"standby", eng.playhead}, {"running", running}, {"live", app.outputs.live()},
+    return {{"type", "state"}, {"data", {{"standby", eng.playhead}, {"list", app.ws.list()->id}, {"lists", lists}, {"running", running}, {"live", app.outputs.live()},
             {"master", std::round(app.ws.settings.master_db * 10) / 10}, {"error", error ? eng.last_error : ""}}}};
 }
 

@@ -17,6 +17,7 @@ const char* type_name(CueType t) {
         case CueType::Wait: return "Wait";
         case CueType::Memo: return "Memo";
         case CueType::Ndi: return "NDI";
+        case CueType::List: return "Cue list";
     }
     return "?";
 }
@@ -33,6 +34,30 @@ const char* continue_name(Continue c) {
 bool is_visual(CueType t) { return t == CueType::Video || t == CueType::Image || t == CueType::Text || t == CueType::Ndi; }
 bool has_audio(CueType t) { return t == CueType::Audio || t == CueType::Video || t == CueType::Ndi; }
 bool has_target(CueType t) { return t == CueType::Fade || t == CueType::Stop; }
+
+bool uses_target(const Cue& c) {
+    return c.type == CueType::Fade || (c.type == CueType::Stop && c.stop_mode == StopMode::Target) || (c.type == CueType::Wait && c.wait_for_target);
+}
+
+const std::vector<CueColor>& cue_colors() {
+    static const std::vector<CueColor> c = {
+        {"Red", {0.90f, 0.24f, 0.22f}}, {"Orange", {0.96f, 0.52f, 0.13f}}, {"Yellow", {0.95f, 0.80f, 0.16f}},
+        {"Green", {0.30f, 0.76f, 0.33f}}, {"Teal", {0.13f, 0.72f, 0.68f}}, {"Blue", {0.22f, 0.50f, 0.95f}},
+        {"Purple", {0.60f, 0.36f, 0.92f}}, {"Pink", {0.94f, 0.38f, 0.68f}}, {"Grey", {0.60f, 0.62f, 0.66f}}};
+    return c;
+}
+
+const char* const FONT_PRESET = "preset:";
+const std::vector<FontPreset>& font_presets() {
+    static const std::vector<FontPreset> f = {
+        {"Arial", "arial.ttf", "Arial.ttf"}, {"Arial Bold", "arialbd.ttf", "Arial Bold.ttf"}, {"Arial Black", "ariblk.ttf", "Arial Black.ttf"},
+        {"Verdana", "verdana.ttf", "Verdana.ttf"}, {"Verdana Bold", "verdanab.ttf", "Verdana Bold.ttf"},
+        {"Trebuchet MS", "trebuc.ttf", "Trebuchet MS.ttf"}, {"Trebuchet MS Bold", "trebucbd.ttf", "Trebuchet MS Bold.ttf"},
+        {"Georgia", "georgia.ttf", "Georgia.ttf"}, {"Georgia Bold", "georgiab.ttf", "Georgia Bold.ttf"},
+        {"Times New Roman", "times.ttf", "Times New Roman.ttf"}, {"Impact", "impact.ttf", "Impact.ttf"},
+        {"Courier New", "cour.ttf", "Courier New.ttf"}};
+    return f;
+}
 
 bool has_triggers(const Cue& c) { return !c.hotkey.empty() || c.midi.on || c.clock_on; }
 

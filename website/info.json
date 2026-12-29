@@ -4,6 +4,19 @@
   "icon": { "file": "wlcue-icon.webp", "width": 400, "height": 400 },
   "intro": "A cue player for shows and events. Build a list of video, audio, images and text, and press GO.",
   "versions": [
+    { "version": "0.5.2", "date": "2026-12-29", "news": [
+      "Several cue lists in one show, as tabs, each with its own standby",
+      "Scroll through a clip in the new Clip tab, and set where the sound fades in and out",
+      "Groups can start their first cue and open, play as a looping playlist with crossfades, or pick a cue at random",
+      "DeckLink cards always send a picture, empty when nothing plays, so key and fill never jump",
+      "Fade scale, position, rotation and pan. Fade, stop and wait for a whole group or list",
+      "Select several cues, drag them into groups, colour them, and replace a file with a right-click",
+      "Start the next cue a few seconds before the current one ends",
+      "Ready-made fonts for text cues",
+      "Double-click a cue name to change it, and choose between four sizes for the cue list",
+      "Active cues shows which list each cue plays from, and you can drag in the bar to jump in the clip",
+      "New Companion module with buttons for each cue list: show, GO, pause, time left and stop"
+    ] },
     { "version": "0.4.0", "date": "2026-12-28", "news": [
       "Now also for Mac with Apple Silicon, with the same functions as on Windows",
       "The next cue crossfades from the one that is playing. Turn it off for the show or for a cue",
@@ -32,22 +45,24 @@
   ],
   "requirements": "Free and open source. Version {version}.\nMac needs M1 or later and macOS 15 or later. Windows needs version 10 or later, a processor with AVX2 and a graphics driver with OpenGL 3.2.",
   "companion": {
-    "version": "1.0.0", "size": "46 kB", "file": "widelane-wlcue-1.0.0.tgz",
-    "text": "Control WL Cue from a Stream Deck. There are ready-made buttons for GO, standby, stop, pause, time left, master level, outputs and every cue in the show.",
+    "version": "1.1.0", "size": "47 kB", "file": "widelane-wlcue-1.1.0.tgz",
+    "text": "Control WL Cue from a Stream Deck. There are ready-made buttons for GO, standby, stop, pause, time left, master level, outputs, every cue list and every cue in the show.",
     "steps": [
       "Open Companion on the computer where it runs. Go to Modules › Import module package and choose the downloaded file. Do not unpack it.",
       "If Companion runs on another computer, open Window › Settings in WL Cue and choose The whole network under Bitfocus Companion.",
       "In Companion, go to Connections, add Widelane: WL Cue and enter the address and port that WL Cue shows.",
       "Go to Buttons › Presets › WL Cue and drag out the buttons you want."
     ],
-    "note": "Needs WL Cue 0.2.0 or later and Companion 4.0 or later. The connection has no password, so use it on a network you trust."
+    "note": "Needs WL Cue 0.2.0 or later (0.5.1 for several cue lists) and Companion 4.0 or later. The connection has no password, so use it on a network you trust."
   },
   "sections": [
     { "title": "What it does", "content": [
       { "list": [
         "Cues for video, audio, images, text, fades, stops, groups, waits and notes",
+        "Several cue lists in one show, and groups that work as playlists",
         "Waiting times, auto-continue and auto-follow between cues",
         "Crossfade between cues, for picture and sound",
+        "Jump to any place in a clip, also while it plays, and fade the sound in and out in each clip",
         "Virtual outputs that cover several screens, with corner pinning, edge blending and a delay for each screen",
         "Start cues with GO, a key, MIDI or at a time of day",
         "Several screens, with layers, transparency, position, scale and rotation for each cue",
@@ -87,6 +102,8 @@
         ["V", "Start the selected cue"],
         ["Shift+P", "Pause or continue the selected cue"],
         ["Up and Down", "Move standby to another cue"],
+        ["Ctrl+Left and Ctrl+Right", "Show another cue list"],
+        ["Shift or Ctrl and click", "Select more cues"],
         ["Ctrl+L", "Turn the outputs on the screens on or off"],
         ["Ctrl+Shift+P", "Show the performance panel"]
       ] }

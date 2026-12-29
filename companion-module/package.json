@@ -1,6 +1,6 @@
 {
   "name": "widelane-wlcue",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Control WL Cue from Bitfocus Companion",
   "main": "src/main.js",
   "type": "commonjs",

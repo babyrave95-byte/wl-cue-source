@@ -6,6 +6,8 @@ namespace ui {
 
 ImFont* font_big = nullptr;
 ImFont* font_mono = nullptr;
+ImFont* font_list[LIST_SIZES] = {};
+ImFont* font_list_mono[LIST_SIZES] = {};
 
 void apply_theme(float scale) {
     ImGuiStyle& s = ImGui::GetStyle();
@@ -120,6 +122,19 @@ void load_fonts(float scale, float density) {
     mono_cfg.RasterizerDensity = density;
     font_mono = mono.empty() ? base : io.Fonts->AddFontFromFileTTF(mono.c_str(), 14.0f * scale, &mono_cfg, ranges);
     if (!font_mono) font_mono = base;
+    // Den andra storleken är den vanliga. Teckensnitten laddas i rätt storlek, så att även stor text blir skarp.
+    const float text_px[LIST_SIZES] = {13, 15, 20, 27}, time_px[LIST_SIZES] = {12, 14, 18, 24};
+    for (int k = 0; k < LIST_SIZES; ++k) {
+        font_list[k] = base;
+        font_list_mono[k] = font_mono;
+        if (k == 1) continue;
+        ImFontConfig cfg;
+        cfg.RasterizerDensity = density;
+        if (!path.empty())
+            if (ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), text_px[k] * scale, &cfg, ranges)) { font_list[k] = f; merge_symbols(text_px[k] * scale); }
+        if (!mono.empty())
+            if (ImFont* f = io.Fonts->AddFontFromFileTTF(mono.c_str(), time_px[k] * scale, &cfg, ranges)) font_list_mono[k] = f;
+    }
     io.FontDefault = base;
 }
 

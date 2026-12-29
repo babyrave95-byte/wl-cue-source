@@ -25,6 +25,7 @@ public:
     // Visar bildmålen i sina fönster. Öppnar och stänger fönster efter inställningarna.
     void present(show::Workspace& ws, bool vsync);
     // Skickar bildmålen till NDI och DeckLink, när utgångarna är live. Startar och stoppar dem efter inställningarna.
+    // DeckLink-korten går hela tiden: är utgångarna inte live får de en tom bild, så att signalen aldrig startar om.
     void send(show::Workspace& ws, audio::Mixer& mixer);
     // Finns inget fönster att vänta på styr DeckLink (annars NDI) takten: väntar tills nästa bild behövs.
     bool paced() const;
@@ -36,6 +37,9 @@ public:
     GLuint preview(size_t output) const;
     int preview_w(size_t output) const;
     int preview_h(size_t output) const;
+    // En liten bild ur ett klipp, till inspektören. f = ny bild, nullptr = den förra. 0 = ingen än.
+    GLuint still(const media::VideoFrame* f, int w, int h);
+    void clear_still();
     void close_windows();
     bool read_pixels(size_t output, std::vector<uint8_t>& rgba, int& w, int& h);
     bool owns_window(Uint32 window_id) const;
@@ -73,11 +77,14 @@ private:
     struct SinkSlot {
         std::unique_ptr<io::VideoSink> sink;
         std::shared_ptr<audio::AudioTap> tap;
+        bool tapped = false;             // mixern skriver i 'tap'
         double tap_delay = 0;            // sekunder, utan utgångens egen fördröjning
         std::string config, wanted;      // det som körs, och det som är inställt
         Uint64 wanted_since = 0;
         Readback rb;
+        std::shared_ptr<io::SinkFrame> blank;   // tom bild, medan utgångarna inte är live
     };
+    void send_blank(SinkSlot& s, const show::Output& out);
     struct Fetched { Readback* rb; Readback::Slot* slot; std::shared_ptr<io::SinkFrame> frame; io::VideoSink* sink; };
     void fetch(Readback& rb, io::VideoSink* sink, bool make_room, std::vector<Fetched>& out);
     void read_back(SinkSlot& s, const Painter::Target& src, bool alpha, bool straight);
@@ -97,6 +104,8 @@ private:
     std::vector<Painter::Target> mix_;   // per utgång: ett lager som är mitt i en övergång
     std::vector<Win> wins_;
     std::map<uint64_t, Layer> layers_;   // per spelande instans
+    Picture still_;
+    Painter::Target still_target_;
     SDL_GLContext ctx_ = nullptr;
     bool live_ = true;
     uint64_t uploaded_ = 0;

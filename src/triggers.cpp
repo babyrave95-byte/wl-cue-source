@@ -39,7 +39,7 @@ static std::string key_text(const SDL_Keysym& k) {
 static bool reserved(const std::string& key) {
     static const char* taken[] = {"Space", "Escape", "Up", "Down", "Ctrl+Up", "Ctrl+Down", "Delete", "Backspace", "Alt+Backspace", "Tab", "Return", "Alt+F4",
                                   "Ctrl+S", "Ctrl+Shift+S", "Ctrl+O", "Ctrl+N", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Ctrl+D", "Ctrl+G", "Ctrl+I",
-                                  "Ctrl+L", "Ctrl+Shift+P",
+                                  "Ctrl+L", "Ctrl+Shift+P", "Ctrl+A", "Ctrl+Left", "Ctrl+Right",
 #if defined(__APPLE__)
                                   "Ctrl+Q", "Ctrl+W", "Ctrl+H", "Ctrl+M", "Ctrl+Backspace", "Ctrl+Tab",   // macOS egna
 #endif
@@ -142,10 +142,13 @@ void App::update_clock() {
     }
 }
 
+void App::start_selected() { engine->start(selection()); }
+
 void App::stop_selected() {
-    const CuePtr c = ws.find(selected);
-    if (!c) return;
-    if (!engine->stop_cue(c->id)) set_status(ws.label(c->id) + " is not playing");
+    const auto cues = selection();
+    bool any = cues.empty();
+    for (const auto& c : cues) any = engine->stop_cue(c->id) || any;
+    if (!any) set_status(cues.size() == 1 ? ws.label(cues[0]->id) + " is not playing" : "None of the selected cues is playing");
 }
 
 void App::pause_selected() {
@@ -153,7 +156,7 @@ void App::pause_selected() {
     std::vector<show::InstancePtr> list;
     std::vector<uint64_t> serials;
     for (const auto& i : engine->instances())
-        if (i->cue->id == selected || std::find(serials.begin(), serials.end(), i->parent_group) != serials.end()) { list.push_back(i); serials.push_back(i->serial); }
+        if (is_picked(i->cue->id) || std::find(serials.begin(), serials.end(), i->parent_group) != serials.end()) { list.push_back(i); serials.push_back(i->serial); }
     const bool running = std::any_of(list.begin(), list.end(), [](const auto& i) { return i->state == show::RunState::Running; });
     for (const auto& i : list) if (i->state == (running ? show::RunState::Running : show::RunState::Paused)) engine->toggle_pause(i);
 }

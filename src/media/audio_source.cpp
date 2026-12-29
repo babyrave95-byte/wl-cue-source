@@ -151,7 +151,9 @@ struct AudioSource::Impl {
         if (eof) for (auto& t : tracks) { decode(t, nullptr); t.done = true; }
     }
 
-    void position_file(double target) {
+    // offset: så långt in i varvet som läsningen börjar, i sekunder.
+    void position_file(double offset) {
+        const double target = in + offset;
         if (wlc2) {
             cursor = index.size();
             for (const auto& t : tracks) {
@@ -172,7 +174,7 @@ struct AudioSource::Impl {
             avcodec_flush_buffers(t.dec);
             swr_init(t.swr);
             t.fifo.clear();
-            t.written = 0;
+            t.written = std::llround(offset * RATE);     // det som kommer före kastas i push()
             t.done = false;
             t.synced = false;
         }
@@ -229,7 +231,7 @@ struct AudioSource::Impl {
             if (all_done && fifos_empty) {
                 if (loops == 0 || lap + 1 < loops) {
                     ++lap;
-                    position_file(in);
+                    position_file(0);
                     continue;
                 }
                 ended = true;
@@ -315,14 +317,17 @@ void AudioSource::set_range(double in, double out, int loops) {
     d_->loops = std::max(0, loops);
 }
 
-void AudioSource::prepare() {
+void AudioSource::prepare(double from) {
     Impl& d = *d_;
     d.stop_thread();
     d.wpos = 0;
     d.rpos = 0;
     d.ended = false;
-    d.lap = 0;
-    d.position_file(d.in);
+    const double len = lap_length();
+    from = std::max(0.0, from);
+    d.lap = len > 0 ? int64_t(from / len) : 0;
+    if (d.loops > 0) d.lap = std::min<int64_t>(d.lap, d.loops - 1);
+    d.position_file(std::max(0.0, from - double(d.lap) * len));
     d.thread = std::thread([&d] { d.worker(); });
 }
 

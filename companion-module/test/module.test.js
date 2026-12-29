@@ -55,7 +55,7 @@ test('start or stop depends on whether the cue plays, and a bad number sends not
 })
 
 test('every ready-made button uses actions, options, feedbacks and variables that exist', async () => {
-  for (const data of [world(), { state: null, show: null, version: '' }]) {
+  for (const data of [world(), twoLists(), { state: null, show: null, version: '' }]) {
     const { actions } = actionsFor(data), feedbacks = feedbacksFor(data)
     const known = new Set(getVariables(data).map((v) => v.variableId))
     for (const [id, p] of Object.entries(getPresets(data, 'wl'))) {
@@ -63,6 +63,8 @@ test('every ready-made button uses actions, options, feedbacks and variables tha
       for (const [, name] of p.style.text.matchAll(/\$\(wl:([^)]+)\)/g)) assert.ok(known.has(name), `${id}: ${name}`)
       for (const f of p.feedbacks) {
         assert.ok(feedbacks[f.feedbackId], `${id}: ${f.feedbackId}`)
+        // Without a style of its own the button turns black in Companion
+        if (feedbacks[f.feedbackId].type === 'boolean') assert.ok(Object.keys(f.style || {}).length, `${id}: ${f.feedbackId} has no style`)
         assert.deepEqual(Object.keys(f.options).sort(), Object.keys(defaults(feedbacks[f.feedbackId])).sort(), `${id}: ${f.feedbackId}`)
         await feedbacks[f.feedbackId].callback({ options: f.options, image: { width: 72, height: 72 } }, context)
       }
@@ -94,6 +96,37 @@ test('feedbacks follow the state, and are listed under what they depend on', asy
   assert.equal(Buffer.from(bar.imageBuffer, 'base64').length, bar.imageBufferPosition.width * bar.imageBufferPosition.height * 4)
   data.state = null
   assert.equal(await is('cuestate', { cue: '1', state: 'stopped' }), false)
+})
+
+const twoLists = () => {
+  const data = world()
+  data.show.lists = [{ id: 20, name: 'Main list' }, { id: 21, name: 'Walk-in' }, { id: 22, name: 'Walk-in' }]
+  for (const c of data.show.cues) c.list = 20
+  data.show.cues.push(cue(8, '1', 'Song', 'Audio', { list: 21 }), cue(9, '7', 'Loop', 'Audio', { list: 21 }))
+  data.state.list = 21
+  data.state.lists = [{ id: 20, standby: 3 }, { id: 21, standby: 0 }, { id: 22, standby: 0 }]
+  data.state.running = [{ serial: 1, cue: 8, state: 'running', elapsed: 5, length: 70, left: 65, progress: 7, fading: false, signal: true }]
+  return data
+}
+
+test('cue lists: each has its own cues, standby and state', async () => {
+  const data = twoLists(), { calls, warnings, actions } = actionsFor(data)
+  const is = (id, options) => feedbacksFor(data)[id].callback({ options, image: { width: 72, height: 58 } }, context)
+  // The same number in two lists: the list name goes first. A number that only one list has stands alone.
+  const refs = actions.cuestart.options[0].choices.map((c) => c.id)
+  assert.ok(refs.includes('1') && refs.includes('Walk-in/1') && refs.includes('7'))
+  assert.deepEqual([await is('cuestate', { cue: '1', state: 'playing' }), await is('cuestate', { cue: 'Walk-in/1', state: 'playing' })], [false, true])
+  assert.deepEqual(actions.listgo.options[0].choices.map((c) => c.id), ['Main list', 'Walk-in', '#22'])
+  assert.deepEqual([await is('listshown', { list: 'Walk-in' }), await is('listshown', { list: '1' }), await is('listshown', { list: '#22' })], [true, false, false])
+  assert.deepEqual([await is('liststate', { list: 'Walk-in', state: 'playing' }), await is('liststate', { list: 'Main list', state: 'stopped' }), await is('liststate', { list: 'x', state: 'stopped' })], [true, true, false])
+  assert.deepEqual([await is('listend', { list: 'Main list' }), await is('listend', { list: 'Walk-in' })], [false, true])
+  const v = getValues(data)
+  assert.deepEqual(getVariables(data).map((x) => x.variableId).sort(), Object.keys(v).sort())
+  assert.deepEqual([v.list_name, v.current_list, v['list_Walk-in_current'], v['list_Walk-in_left'], v['list_Walk-in_standby'], v.list_id22_standby, v.list_Main_list_standby, v.list_Main_list_state], ['Walk-in', 'Walk-in', 'Song', '1:05', 'End of cue list', 'No cues', '2 Loop', 'Stopped'])
+  assert.deepEqual([v.cue_1_name, v['cue_Walk-in_1_name'], v['cue_Walk-in_1_left']], ['Intro', 'Song', '1:05'])
+  for (const id of Object.keys(v)) assert.match(id, /^[a-zA-Z0-9_.-]+$/)
+  await actions.liststop.callback({ options: { list: 'Walk-in', fade: '1,5' } }, context)
+  assert.deepEqual([calls, warnings], [[['list.stop', { list: 'Walk-in', fade: 1.5 }]], []])
 })
 
 test('variables: every one has a value, and none looks live without a connection', () => {

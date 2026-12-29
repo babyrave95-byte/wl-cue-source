@@ -60,8 +60,8 @@ std::vector<uint8_t> logo_pixels(int size) {
 }
 
 void set_window_icon(SDL_Window* w) {
-#if defined(_WIN32)
-    (void)w;                   // SDL tar ikonen ur programfilen (resources/windows/wlcue.ico)
+#if defined(_WIN32) || defined(__APPLE__)
+    (void)w;                   // ikonen tas ur programmet (resources/windows/wlcue.ico, resources/mac/wlcue.icns)
 #else
     static std::vector<uint8_t> px = logo_pixels(256);
     if (!w || px.empty()) return;

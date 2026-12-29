@@ -21,5 +21,7 @@ struct TextImage { int width = 0, height = 0; std::vector<uint8_t> rgba; };
 // Tom bild om typsnittet saknas.
 TextImage rasterize_text(const std::string& utf8, const TextStyle& style, std::string& error);
 std::string default_font_path();
+// Filen för en cues typsnitt: en sökväg, "preset:<namn>" eller tomt. Tomt svar = det finns inte på datorn.
+std::string font_file(const std::string& font);
 
 }

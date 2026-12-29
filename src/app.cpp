@@ -10,6 +10,7 @@
 #include "platform/mac.h"
 #endif
 #include "ui/ui.h"
+#include "ui/clip_view.h"
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_opengl3.h"
@@ -22,8 +23,11 @@ extern "C" {
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <cstdio>
 #include <iostream>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -45,6 +49,16 @@ bool App::init(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--selftest" && i + 1 < argc) selftest_workspace = argv[++i];
         else if (a == "--seconds" && i + 1 < argc) selftest_seconds = std::atof(argv[++i]);
+        else if (a == "--script" && i + 1 < argc) {
+            std::ifstream f(argv[++i]);
+            for (std::string line; std::getline(f, line);) {
+                std::istringstream in(line);
+                Step s;
+                if (!(in >> s.at >> s.what)) continue;
+                std::getline(in >> std::ws, s.value);
+                selftest_script.push_back(s);
+            }
+        }
         else if (a == "--shot" && i + 1 < argc) selftest_shot = argv[++i];
         else if (a == "--control-port" && i + 1 < argc) control_port = std::atoi(argv[++i]);
         else if (a == "--countdown-port" && i + 1 < argc) countdown_port = std::atoi(argv[++i]);
@@ -151,7 +165,7 @@ bool App::init(int argc, char** argv) {
         // Säkert läge vid start: helskärmsutgångar visas först när man slår på dem.
         outputs.set_live(false);
     }
-    if (!ws.cues.empty()) engine->set_playhead(ws.cues.front()->id);
+    engine->forget_lists();
     update_title();
     if (selftest_workspace.empty() || control_port > 0) remote.init(control_port);
     if (selftest_workspace.empty() || countdown_port > 0) countdown.init(countdown_port);
@@ -160,12 +174,20 @@ bool App::init(int argc, char** argv) {
         if (j.contains("ask") && j["ask"].is_boolean()) ask_convert = j["ask"];
         if (j.contains("quality") && j["quality"].is_number_integer()) converter.set_quality(j["quality"]);
         converter.start(convert::own_program());
+        const auto view = load_computer_settings("view.json");
+        if (view.contains("list_size") && view["list_size"].is_number_integer()) list_size = std::clamp(view["list_size"].get<int>(), 0, ui::LIST_SIZES - 1);
         add_files(media_files);
     }
     return true;
 }
 
+void App::set_list_size(int size) {
+    list_size = std::clamp(size, 0, ui::LIST_SIZES - 1);
+    if (selftest_workspace.empty()) save_computer_settings("view.json", {{"list_size", list_size}});
+}
+
 void App::shutdown() {
+    ui::clip_shutdown();
     converter.stop();
     remote.stop();
     countdown.stop();
@@ -212,8 +234,9 @@ static void restore(App& a, const std::string& json) {
     a.ws.path = path;
     a.ws.dirty = true;
     a.engine->rebind();
-    if (!a.ws.find(a.selected)) a.selected = 0;
-    a.engine->set_playhead(a.ws.find(playhead) ? playhead : (a.ws.cues.empty() ? 0 : a.ws.cues.front()->id));
+    for (auto it = a.picked.begin(); it != a.picked.end();) it = a.ws.find(*it) ? std::next(it) : a.picked.erase(it);
+    if (!a.ws.find(a.selected)) a.selected = a.picked.empty() ? 0 : *a.picked.begin();
+    a.engine->set_playhead(playhead == 0 || a.ws.find(playhead) ? playhead : (a.ws.cues().empty() ? 0 : a.ws.cues().front()->id));
 }
 
 void App::do_undo() {
@@ -242,8 +265,8 @@ void App::new_workspace() {
     converter.decline();
     undo.clear();
     redo.clear();
-    selected = 0;
-    engine->set_playhead(0);
+    select(0);
+    engine->forget_lists();
     update_title();
 }
 
@@ -261,8 +284,8 @@ void App::open_workspace(const std::string& path) {
     converter.decline();
     undo.clear();
     redo.clear();
-    selected = 0;
-    engine->set_playhead(ws.cues.empty() ? 0 : ws.cues.front()->id);
+    select(0);
+    engine->forget_lists();
     // Ljudenheten följer arbetsfilen.
     if (!ws.settings.audio_device.empty() && ws.settings.audio_device != mixer.device_name()) {
         if (!mixer.open(ws.settings.audio_device, error)) { mixer.open("", error); set_status("Audio device not found, using the system default"); }
@@ -293,13 +316,76 @@ bool App::save_workspace(bool save_as) {
     return true;
 }
 
+// ---------- markeringen ----------
+
+void App::select(uint32_t id) {
+    selected = id;
+    picked.clear();
+    if (id) picked.insert(id);
+}
+
+void App::select_more(uint32_t id, bool range) {
+    if (range && selected) {
+        const auto a = std::find(rows.begin(), rows.end(), selected), b = std::find(rows.begin(), rows.end(), id);
+        if (a != rows.end() && b != rows.end()) { picked = std::set<uint32_t>(std::min(a, b), std::max(a, b) + 1); return; }
+    }
+    if (selected) picked.insert(selected);
+    if (!picked.count(id)) { picked.insert(id); selected = id; return; }
+    picked.erase(id);
+    if (selected == id) selected = picked.empty() ? 0 : *picked.begin();
+}
+
+void App::select_all() {
+    if (rows.empty()) return;
+    picked = std::set<uint32_t>(rows.begin(), rows.end());
+    if (!picked.count(selected)) selected = rows.front();
+}
+
+std::vector<show::CuePtr> App::selection() const {
+    std::vector<show::CuePtr> out;
+    std::function<void(const std::vector<show::CuePtr>&)> walk = [&](const std::vector<show::CuePtr>& list) {
+        for (const auto& c : list) if (is_picked(c->id)) out.push_back(c); else walk(c->children);
+    };
+    for (const auto& l : ws.lists) walk(l->children);
+    return out;
+}
+
+// ---------- cuelistorna ----------
+
+void App::show_list(uint32_t id) {
+    if (id == ws.list()->id) return;
+    engine->show_list(id);
+    select(engine->playhead);
+}
+
+void App::add_list() {
+    checkpoint();
+    std::string name;
+    for (int n = int(ws.lists.size()) + 1; name.empty(); ++n) {
+        name = "List " + std::to_string(n);
+        for (const auto& l : ws.lists) if (l->name == name) { name.clear(); break; }
+    }
+    show_list(ws.add_list(name)->id);
+}
+
+void App::delete_list(uint32_t id) {
+    const auto it = std::find_if(ws.lists.begin(), ws.lists.end(), [&](const show::CuePtr& l) { return l->id == id; });
+    if (it == ws.lists.end() || ws.lists.size() < 2) return;
+    checkpoint();
+    engine->stop(*it, 0);
+    const size_t at = size_t(it - ws.lists.begin());
+    if (ws.list()->id == id) show_list(ws.lists[at ? at - 1 : 1]->id);
+    ws.lists.erase(ws.lists.begin() + ptrdiff_t(at));
+}
+
 // Ny cue efter den valda (i samma lista), annars sist.
 static void insert_after_selection(App& a, const show::CuePtr& c) {
     show::CuePtr sel = a.ws.find(a.selected);
-    std::vector<show::CuePtr>* list = &a.ws.cues;
+    std::vector<show::CuePtr>* list = &a.ws.cues();
     size_t at = list->size();
-    if (sel) {
-        if (sel->type == show::CueType::Group && sel->expanded && c->type != show::CueType::Group) {
+    if (sel && a.ws.home_of(sel->id) == a.ws.list()) {
+        // En fade eller stopp av gruppen ska inte ligga i den.
+        if (sel->type == show::CueType::Group && sel->expanded && c->type != show::CueType::Group && !show::has_target(c->type)) {
             list = &sel->children;
             at = list->size();
         } else if (auto* l = a.ws.list_of(sel->id)) {
@@ -308,11 +394,11 @@ static void insert_after_selection(App& a, const show::CuePtr& c) {
         }
     }
     list->insert(list->begin() + ptrdiff_t(at), c);
-    a.selected = c->id;
+    a.select(c->id);
     if (a.engine->playhead == 0) a.engine->set_playhead(c->id);
 }
 
-void App::add_cue(show::CueType type) {
+void App::add_cue(show::CueType type, const Spot* spot) {
     checkpoint();
     show::CuePtr c = ws.make(type);
     show::CuePtr sel = ws.find(selected);
@@ -323,8 +409,45 @@ void App::add_cue(show::CueType type) {
     }
     if (type == show::CueType::Text) c->name = "Text";
     if (type == show::CueType::Ndi) io::ndi_sources(); // börja leta källor direkt
-    insert_after_selection(*this, c);
+    const show::CuePtr in = spot ? ws.find(spot->in) : nullptr;
+    if (in) {
+        in->children.insert(in->children.begin() + std::clamp(spot->at, 0, int(in->children.size())), c);
+        in->expanded = true;
+        if (ws.home_of(in->id) == ws.list()) {
+            select(c->id);
+            if (engine->playhead == 0) engine->set_playhead(c->id);
+        }
+    } else insert_after_selection(*this, c);
     engine->prepare_around_playhead();
+}
+
+void App::place(const std::vector<uint32_t>& ids, Spot spot) {
+    const show::CuePtr in = ws.find(spot.in);
+    if (!in || ids.empty()) return;
+    std::vector<show::CuePtr> cues;
+    for (uint32_t id : ids) {
+        if (ws.inside(in->id, id)) return;       // en grupp kan inte läggas i sig själv
+        if (const auto c = ws.find(id)) cues.push_back(c);
+    }
+    auto moving = [&](const show::CuePtr& c) { return std::find(cues.begin(), cues.end(), c) != cues.end(); };
+    // Cuen som det flyttade ska hamna före, eftersom platserna ändras när cuerna tas bort.
+    size_t at = size_t(std::clamp(spot.at, 0, int(in->children.size())));
+    while (at < in->children.size() && moving(in->children[at])) ++at;
+    const show::CuePtr before = at < in->children.size() ? in->children[at] : nullptr;
+    checkpoint();
+    for (const auto& c : cues) ws.remove(c->id);
+    auto to = std::find(in->children.begin(), in->children.end(), before);
+    in->children.insert(to, cues.begin(), cues.end());
+    in->expanded = true;
+    // Står standby på en cue som hamnade i en annan lista stannar vi i den här.
+    if (const auto home = ws.home_of(engine->playhead); home && home != ws.list()) engine->set_playhead(ws.cues().empty() ? 0 : ws.cues().front()->id);
+    engine->prepare_around_playhead();
+}
+
+static std::string name_from_file(const std::string& f) {
+    const std::string name = media::utf8_filename(f);
+    const size_t dot = name.rfind('.');
+    return dot != std::string::npos && dot > 0 ? name.substr(0, dot) : name;
 }
 
 void App::add_files(const std::vector<std::string>& files) {
@@ -339,27 +462,50 @@ void App::add_files(const std::vector<std::string>& files) {
                                  : kind == media::FileKind::Image ? show::CueType::Image : show::CueType::Video;
         show::CuePtr c = ws.make(type);
         c->file = f;
-        std::string name = media::utf8_filename(f);
-        const size_t dot = name.rfind('.');
-        c->name = dot != std::string::npos && dot > 0 ? name.substr(0, dot) : name;
+        c->name = name_from_file(f);
         insert_after_selection(*this, c);
-        // WLC1 och HAP avkodas redan på grafikkortet. Allt annat går lättare som WLC1.
-        if (ask_convert && type == show::CueType::Video && info.error.empty() && info.codec != "WLC1" && info.codec != "HAP") {
-            convert::Item item;
-            item.input = f;
-            item.codec = info.codec;
-            item.width = info.width;
-            item.height = info.height;
-            item.fps = info.fps;
-            item.duration = info.duration;
-            item.cues = {c->id};
-            item.show = show_serial;
-            if (!convert_window) converter.clear_finished();
-            converter.ask(item);
-            convert_window = true;
-        }
+        offer_convert(c, info);
     }
     engine->prepare_around_playhead();
+}
+
+void App::offer_convert(const show::CuePtr& c, const media::MediaInfo& info) {
+    // WLC1 och HAP avkodas redan på grafikkortet. Allt annat går lättare som WLC1.
+    if (!ask_convert || c->type != show::CueType::Video || !info.error.empty() || info.codec == "WLC1" || info.codec == "HAP") return;
+    convert::Item item;
+    item.input = c->file;
+    item.codec = info.codec;
+    item.width = info.width;
+    item.height = info.height;
+    item.fps = info.fps;
+    item.duration = info.duration;
+    item.cues = {c->id};
+    item.show = show_serial;
+    if (!convert_window) converter.clear_finished();
+    converter.ask(item);
+    convert_window = true;
+}
+
+// Byter fil och behåller allt annat på cuen. Det som spelar just nu fortsätter med den gamla filen.
+void App::replace_file(const show::CuePtr& c, const std::string& file) {
+    media::FileKind kind = media::guess_kind_from_extension(file);
+    const media::MediaInfo info = media::probe(file);
+    if (info.kind != media::FileKind::Unknown) kind = info.kind;
+    if (kind == media::FileKind::Unknown) { set_status("Unsupported file: " + media::utf8_filename(file)); return; }
+    const show::CueType type = kind == media::FileKind::Audio ? show::CueType::Audio
+                             : kind == media::FileKind::Image ? show::CueType::Image : show::CueType::Video;
+    if (type != c->type && engine->is_running(c->id)) { set_status("Stop the cue first: the new file is another kind of media"); return; }
+    checkpoint();
+    // Har cuen kvar namnet från filen följer namnet med.
+    if (c->file.empty() ? c->name == show::type_name(c->type) : c->name == name_from_file(c->file)) c->name = name_from_file(file);
+    c->type = type;
+    c->file = file;
+    // Start- och slutpunkter som ligger utanför den nya filen gäller inte längre.
+    if (info.duration > 0 && c->in >= info.duration) c->in = 0;
+    if (info.duration > 0 && c->out > info.duration) c->out = 0;
+    offer_convert(c, info);
+    engine->prepare_around_playhead();
+    set_status("The cue now plays " + media::utf8_filename(file));
 }
 
 void App::open_paths(const std::vector<std::string>& paths) {
@@ -393,47 +539,76 @@ void App::save_convert_settings() {
 }
 
 void App::delete_selected() {
-    show::CuePtr c = ws.find(selected);
-    if (!c) return;
+    const auto cues = selection();
+    if (cues.empty()) return;
     checkpoint();
-    engine->stop(c, 0);
-    std::vector<show::CuePtr>* list = ws.list_of(c->id);
-    int at = ws.index_in_list(c->id);
-    const bool was_playhead = engine->playhead == c->id;
-    ws.remove(c->id);
-    selected = 0;
-    if (list && !list->empty()) selected = (*list)[size_t(std::min(at, int(list->size()) - 1))]->id;
-    if (was_playhead) engine->set_playhead(selected);
+    // Raden efter det som försvinner blir vald, annars raden före.
+    uint32_t next = 0;
+    bool passed = false;
+    for (uint32_t id : rows) {
+        const bool gone = std::any_of(cues.begin(), cues.end(), [&](const show::CuePtr& c) { return ws.inside(id, c->id); });
+        if (gone) passed = true;
+        else { next = id; if (passed) break; }
+    }
+    for (const auto& c : cues) {
+        engine->stop(c, 0);
+        ws.remove(c->id);
+    }
+    select(next);
+    if (!ws.find(engine->playhead)) engine->set_playhead(selected);
 }
 
 void App::duplicate_selected() {
-    if (!ws.find(selected)) return;
+    const auto cues = selection();
+    if (cues.empty()) return;
     checkpoint();
-    if (auto c = ws.duplicate(selected)) selected = c->id;
+    std::set<uint32_t> made;
+    // Kopiorna hamnar tillsammans, efter den sista av de markerade.
+    show::CuePtr after = cues.back();
+    for (const auto& c : cues) {
+        const auto d = ws.duplicate(c->id);
+        if (!d) continue;
+        ws.remove(d->id);
+        auto* list = ws.list_of(after->id);
+        list->insert(list->begin() + ws.index_in_list(after->id) + 1, d);
+        after = d;
+        made.insert(d->id);
+    }
+    select(after->id);
+    picked = made;
 }
 
 void App::group_selected() {
-    show::CuePtr c = ws.find(selected);
-    if (!c) return;
+    const auto cues = selection();
+    if (cues.empty()) return;
     checkpoint();
-    auto* list = ws.list_of(c->id);
-    const int at = ws.index_in_list(c->id);
     show::CuePtr g = ws.make(show::CueType::Group);
-    g->name = "Group";
-    g->children.push_back(c);
-    (*list)[size_t(at)] = g;
-    if (engine->playhead == c->id) engine->set_playhead(g->id);
-    selected = g->id;
+    auto* list = ws.list_of(cues.front()->id);
+    list->insert(list->begin() + ws.index_in_list(cues.front()->id), g);
+    const uint32_t standby = engine->playhead;
+    bool had = false;
+    for (const auto& c : cues) {
+        had = had || c->id == standby;
+        ws.remove(c->id);
+        g->children.push_back(c);
+    }
+    if (had) engine->set_playhead(g->id);
+    select(g->id);
 }
 
 void App::move_selected(int delta) {
-    show::CuePtr c = ws.find(selected);
-    if (!c) return;
-    auto* list = ws.list_of(c->id);
-    const int at = ws.index_in_list(c->id), to = at + delta;
-    if (!list || to < 0 || to >= int(list->size())) return;
-    checkpoint();
-    std::swap((*list)[size_t(at)], (*list)[size_t(to)]);
+    auto cues = selection();
+    if (cues.empty()) return;
+    if (delta > 0) std::reverse(cues.begin(), cues.end());
+    bool saved = false;
+    for (const auto& c : cues) {
+        auto* list = ws.list_of(c->id);
+        const int at = ws.index_in_list(c->id), to = at + delta;
+        if (to < 0 || to >= int(list->size()) || std::find(cues.begin(), cues.end(), (*list)[size_t(to)]) != cues.end()) continue;
+        if (!saved) checkpoint();
+        saved = true;
+        std::swap((*list)[size_t(at)], (*list)[size_t(to)]);
+    }
 }
 
 void App::panic() {
@@ -443,6 +618,32 @@ void App::panic() {
     engine->stop_all(second ? 0.0 : ws.settings.panic_fade);
     last_panic = t;
     set_status(second ? "Stopped everything" : "Fading out everything");
+}
+
+static ImVec2 script_mouse(-1, -1);
+
+void App::run_script(double t) {
+    ImGuiIO& io = ImGui::GetIO();
+    auto key = [&](const std::string& name, bool down) {
+        const std::pair<const char*, ImGuiKey> mods[] = {{"Shift", ImGuiMod_Shift}, {"Ctrl", ImGuiMod_Ctrl}, {"Cmd", ImGuiMod_Super}, {"Alt", ImGuiMod_Alt}};
+        for (const auto& m : mods) if (name == m.first) { io.AddKeyEvent(m.second, down); return; }
+        for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
+            if (name == ImGui::GetKeyName(ImGuiKey(k))) io.AddKeyEvent(ImGuiKey(k), down);
+    };
+    for (; selftest_step < selftest_script.size() && selftest_script[selftest_step].at <= t; ++selftest_step) {
+        const Step& s = selftest_script[selftest_step];
+        if (s.what == "move") { float x = 0, y = 0; std::istringstream(s.value) >> x >> y; io.AddMousePosEvent(x, y); script_mouse = ImVec2(x, y); }
+        else if (s.what == "down" || s.what == "up") io.AddMouseButtonEvent(0, s.what == "down");
+        else if (s.what == "rdown" || s.what == "rup") io.AddMouseButtonEvent(1, s.what == "rdown");
+        else if (s.what == "key") { key(s.value, true); key(s.value, false); }
+        else if (s.what == "hold" || s.what == "release") key(s.value, s.what == "hold");
+        else if (s.what == "text") io.AddInputCharactersUTF8(s.value.c_str());
+        else if (s.what == "wheel") { float y = 0; std::istringstream(s.value) >> y; io.AddMouseWheelEvent(0, y); }
+        else if (s.what == "live") outputs.set_live(s.value != "0");
+        else if (s.what == "shot") ui_shot = s.value;
+        else if (s.what == "replace") { if (const auto c = ws.find(selected)) replace_file(c, s.value); }
+        else if (s.what == "save") { std::string error; if (!ws.save(s.value, error)) std::cout << "selftest error: " << error << std::endl; }
+    }
 }
 
 void App::run() {
@@ -477,7 +678,7 @@ void App::run() {
                 e.button.windowID = SDL_GetWindowID(window);
             }
             if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && cue_key(e.key)) continue;
-            ImGui_ImplSDL2_ProcessEvent(&e);
+            if (selftest_script.empty()) ImGui_ImplSDL2_ProcessEvent(&e); // annars stör den riktiga musen
             if (e.type == SDL_QUIT || (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE && e.window.windowID == SDL_GetWindowID(window))) {
                 quit_requested = true;
             } else if (e.type == SDL_DROPFILE && e.drop.file) {
@@ -503,7 +704,8 @@ void App::run() {
         // Självtest: GO direkt, sedan alla cuer i tur och ordning varannan sekund.
         if (!selftest_workspace.empty()) {
             const double t = std::chrono::duration<double>(Clock::now() - started).count();
-            if (t > next_selftest_go && engine->playhead) { engine->go(); next_selftest_go = t + 3.0; selftest_go_done = true; }
+            run_script(t);
+            if (selftest_script.empty() && t > next_selftest_go && engine->playhead) { engine->go(); next_selftest_go = t + 3.0; selftest_go_done = true; }
             if (t > selftest_seconds) running = false;
         }
 
@@ -514,6 +716,7 @@ void App::run() {
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
+        if (!selftest_script.empty()) ImGui::GetIO().AddMousePosEvent(script_mouse.x, script_mouse.y); // i stället för den riktiga musen
         ImGui::NewFrame();
         ui::draw(*this);
         ImGui::Render();
@@ -527,16 +730,18 @@ void App::run() {
         // Kontrollfönstret väntar på skärmen bara när ingen utgång gör det.
         const bool paced = outputs.paced();
         const bool wait = !(paced || (outputs.open_windows() > 0 && ws.settings.vsync));
-        if (!running && !selftest_shot.empty()) {
+        if (!running && !selftest_shot.empty()) ui_shot = selftest_shot + ".ui.ppm";
+        if (!ui_shot.empty()) {
             // Självtestet: spara även kontrollfönstret, för att granska gränssnittet.
             std::vector<uint8_t> px(size_t(dw) * dh * 3);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glReadPixels(0, 0, dw, dh, GL_RGB, GL_UNSIGNED_BYTE, px.data());
-            if (FILE* f = std::fopen((selftest_shot + ".ui.ppm").c_str(), "wb")) {
+            if (FILE* f = std::fopen(ui_shot.c_str(), "wb")) {
                 std::fprintf(f, "P6\n%d %d\n255\n", dw, dh);
                 for (int y = dh - 1; y >= 0; --y) std::fwrite(px.data() + size_t(y) * dw * 3, 1, size_t(dw) * 3, f);
                 std::fclose(f);
             }
+            ui_shot.clear();
         }
         presenter->end(window, wait);
         if (paced) outputs.pace();

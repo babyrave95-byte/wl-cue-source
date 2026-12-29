@@ -5,6 +5,7 @@
 #include "ui/logo.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 
 namespace render {
@@ -36,6 +37,7 @@ bool Outputs::init(SDL_GLContext ctx) {
 }
 
 void Outputs::shutdown() {
+    clear_still();
     close_sinks();
     close_windows();
     for (auto& [k, l] : layers_) l.pic.release();
@@ -172,14 +174,14 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
                 case show::Fit::Native: break;
             }
             if (c.type == show::CueType::Text && c.fit != show::Fit::Native) { w = float(p.width); h = float(p.height); }
-            w *= float(c.scale);
-            h *= float(c.scale);
+            w *= float(it.inst->live.scale);
+            h *= float(it.inst->live.scale);
             Quad q;
             q.w = w;
             q.h = h;
-            q.x = (ow - w) * 0.5f + float(c.pos_x);
-            q.y = (oh - h) * 0.5f - float(c.pos_y);
-            q.rotation = float(c.rotation);
+            q.x = (ow - w) * 0.5f + float(it.inst->live.pos_x);
+            q.y = (oh - h) * 0.5f - float(it.inst->live.pos_y);
+            q.rotation = float(it.inst->live.rotation);
             q.opacity = float(it.inst->out_opacity) * amount;
             painter.draw(p, q, t.w, t.h, add);
             ++drawn_;
@@ -264,7 +266,35 @@ void Outputs::delay(show::Workspace& ws) {
 
 void Outputs::set_live(bool live) {
     live_ = live;
-    if (!live) { close_windows(); close_sinks(); }
+    if (!live) close_windows();       // NDI och DeckLink följer med i nästa send()
+}
+
+GLuint Outputs::still(const media::VideoFrame* f, int w, int h) {
+    if (f) still_.upload(*f);
+    if (!still_.valid || still_.width <= 0 || still_.height <= 0) return 0;
+    if (f || still_target_.w != w || still_target_.h != h) {
+        painter.ensure_target(still_target_, w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, still_target_.fbo);
+        glViewport(0, 0, w, h);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
+        const float k = std::min(float(w) / float(still_.width), float(h) / float(still_.height));
+        Quad q;
+        q.w = float(still_.width) * k;
+        q.h = float(still_.height) * k;
+        q.x = (float(w) - q.w) / 2;
+        q.y = (float(h) - q.h) / 2;
+        painter.draw(still_, q, w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    }
+    return still_target_.tex;
+}
+
+void Outputs::clear_still() {
+    still_.release();
+    still_ = Picture{};
+    painter.free_target(still_target_);
+    still_target_ = Painter::Target{};
 }
 
 GLuint Outputs::preview(size_t o) const { return o < targets_.size() ? targets_[o].tex : 0; }
@@ -405,6 +435,8 @@ void Outputs::close_sink(SinkSlot& s) {
     s.sink.reset(); // väntar tills mottagarens tråd är klar
     if (s.tap && mixer_) mixer_->remove_tap(s.tap);
     s.tap.reset();
+    s.tapped = false;
+    s.blank.reset();
     s.config.clear();
     for (auto& b : s.rb.slots) {
         if (b.fence) glDeleteSync(b.fence);
@@ -469,9 +501,32 @@ void Outputs::read_back(SinkSlot& s, const Painter::Target& src, bool alpha, boo
     ++rb.count;
 }
 
+// Helt genomskinlig med key/fill, annars utgångens bakgrundsfärg.
+void Outputs::send_blank(SinkSlot& s, const show::Output& out) {
+    Readback& rb = s.rb;
+    for (; rb.count > 0; --rb.count, rb.head = (rb.head + 1) % 3) { // bilder från när utgångarna var live
+        glDeleteSync(rb.slots[rb.head].fence);
+        rb.slots[rb.head].fence = nullptr;
+    }
+    const int w = s.sink->width() > 0 ? s.sink->width() : out.width, h = s.sink->height() > 0 ? s.sink->height() : out.height;
+    uint8_t px[4] = {0, 0, 0, 0};
+    if (!out.has_alpha()) {
+        for (int c = 0; c < 3; ++c) px[c] = uint8_t(std::lround(std::clamp(out.background[2 - c], 0.0f, 1.0f) * 255));
+        px[3] = 255;
+    }
+    if (s.blank && s.blank->width == w && s.blank->height == h && !std::memcmp(s.blank->bgra.data(), px, 4)) return;
+    auto f = std::make_shared<io::SinkFrame>();
+    f->width = w;
+    f->height = h;
+    f->alpha = out.has_alpha();
+    f->bgra.resize(size_t(w) * size_t(h) * 4);
+    for (size_t i = 0; i < f->bgra.size(); i += 4) std::memcpy(&f->bgra[i], px, 4);
+    s.blank = f;
+    s.sink->submit(f);
+}
+
 void Outputs::send(show::Workspace& ws, audio::Mixer& mixer) {
     mixer_ = &mixer;
-    if (!live_) return;
     for (size_t o = ws.outputs.size(); o < sinks_.size(); ++o) for (int k = 0; k < KINDS; ++k) close_sink(sinks_[o][size_t(k)]);
     sinks_.resize(ws.outputs.size());
     const Uint64 now = SDL_GetTicks64();
@@ -483,7 +538,7 @@ void Outputs::send(show::Workspace& ws, audio::Mixer& mixer) {
             for (int k = 0; k < KINDS; ++k) {
                 SinkSlot& s = sinks_[o][size_t(k)];
                 std::string want;
-                if (out.enabled && k == NDI && out.ndi && !out.ndi_name.empty()) want = "ndi|" + out.ndi_rate + "|" + (out.send_audio ? "a|" : "-|") + out.ndi_name;
+                if (live_ && out.enabled && k == NDI && out.ndi && !out.ndi_name.empty()) want = "ndi|" + out.ndi_rate + "|" + (out.send_audio ? "a|" : "-|") + out.ndi_name;
                 if (out.enabled && k == DECKLINK && !out.decklink.empty())
                     want = "decklink|" + out.decklink_mode + "|" + std::to_string(int(out.key)) + (out.send_audio ? "|a|" : "|-|") + out.decklink;
                 if (want != s.wanted) { s.wanted = want; s.wanted_since = now; }
@@ -498,7 +553,6 @@ void Outputs::send(show::Workspace& ws, audio::Mixer& mixer) {
                     const double delay = mixer.latency_ms() / 1000.0 + (k == NDI ? 2.0 * rate.d / rate.n : 0.03);
                     s.tap_delay = delay;
                     s.tap = std::make_shared<audio::AudioTap>(int(delay * audio::AudioTap::RATE));
-                    mixer.add_tap(s.tap);
                 }
                 if (k == NDI) {
                     s.sink = io::make_ndi_sink({out.ndi_name, rate.n, rate.d, s.tap});
@@ -509,6 +563,18 @@ void Outputs::send(show::Workspace& ws, audio::Mixer& mixer) {
                 s.config = want;
             }
         }
+    }
+    // Ljudet följer bilden: tyst när utgångarna inte är live.
+    for (auto& o : sinks_) for (int k = 0; k < KINDS; ++k) {
+        SinkSlot& s = o[size_t(k)];
+        if (!s.tap || s.tapped == live_) continue;
+        if (live_) mixer.add_tap(s.tap); else mixer.remove_tap(s.tap);
+        s.tapped = live_;
+    }
+    if (!live_) {
+        for (size_t o = 0; o < ws.outputs.size(); ++o)
+            for (int k = 0; k < KINDS; ++k) if (sinks_[o][size_t(k)].sink) send_blank(sinks_[o][size_t(k)], ws.outputs[o]);
+        return;
     }
     // Hämta färdiga bilder (alla kopieringar parallellt) och lämna dem till mottagarna.
     std::vector<Fetched> done;
@@ -529,6 +595,7 @@ void Outputs::send(show::Workspace& ws, audio::Mixer& mixer) {
         for (int k = 0; k < KINDS; ++k) {
             SinkSlot& s = sinks_[o][size_t(k)];
             if (s.tap) s.tap->set_delay(int((s.tap_delay + out.delay_ms / 1000) * audio::AudioTap::RATE)); // ljudet följer bilden
+            s.blank.reset();
             if (s.sink && s.sink->running()) read_back(s, sent(o), out.has_alpha(), k == NDI ? out.ndi_straight : out.key_straight);
         }
     }

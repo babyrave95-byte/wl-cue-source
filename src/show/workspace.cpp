@@ -26,6 +26,37 @@ static std::string str(const fs::path& p) {
 #endif
 }
 
+Workspace::Workspace() { current = add_list("Main list")->id; }
+
+CuePtr Workspace::list() const {
+    for (const auto& l : lists) if (l->id == current) return l;
+    return lists.front();
+}
+
+CuePtr Workspace::add_list(const std::string& name) {
+    auto l = std::make_shared<Cue>();
+    l->id = next_id++;
+    l->type = CueType::List;
+    l->name = name;
+    lists.push_back(l);
+    return l;
+}
+
+CuePtr Workspace::home_of(uint32_t id) const {
+    for (const auto& l : lists) if (inside(id, l->id)) return l;
+    return nullptr;
+}
+
+bool Workspace::inside(uint32_t id, uint32_t container) const {
+    if (id == container) return true;
+    const CuePtr top = find(container);
+    if (!top) return false;
+    std::function<bool(const Cue&)> has = [&](const Cue& c) {
+        return std::any_of(c.children.begin(), c.children.end(), [&](const CuePtr& ch) { return ch->id == id || has(*ch); });
+    };
+    return has(*top);
+}
+
 CuePtr Workspace::make(CueType type) {
     auto c = std::make_shared<Cue>();
     c->id = next_id++;
@@ -34,17 +65,20 @@ CuePtr Workspace::make(CueType type) {
     c->name = type_name(type);
     if (type == CueType::Fade) c->name = "Fade";
     if (type == CueType::Stop) c->fade_time = 0;
+    if (type == CueType::Group) c->group_mode = GroupMode::FirstEnter;
     return c;
 }
 
 CuePtr Workspace::find(uint32_t id) const {
     CuePtr found;
+    for (const auto& l : lists) if (l->id == id) return l;
     for_each([&](const CuePtr& c, int) { if (c->id == id) found = c; });
     return found;
 }
 
 CuePtr Workspace::parent_of(uint32_t id) const {
     CuePtr found;
+    for (const auto& l : lists) for (const auto& ch : l->children) if (ch->id == id) return l;
     for_each([&](const CuePtr& c, int) {
         for (const auto& ch : c->children) if (ch->id == id) found = c;
     });
@@ -53,7 +87,6 @@ CuePtr Workspace::parent_of(uint32_t id) const {
 
 std::vector<CuePtr>* Workspace::list_of(uint32_t id) {
     if (CuePtr p = parent_of(id)) return &p->children;
-    for (const auto& c : cues) if (c->id == id) return &cues;
     return nullptr;
 }
 
@@ -71,7 +104,7 @@ void Workspace::for_each(const std::function<void(const CuePtr&, int)>& fn) cons
             walk(c->children, depth + 1);
         }
     };
-    walk(cues, 0);
+    for (const auto& l : lists) walk(l->children, 0);
 }
 
 std::string Workspace::next_number() const {
@@ -111,7 +144,12 @@ CuePtr Workspace::duplicate(uint32_t id) {
     CuePtr src = find(id);
     if (!list || !src) return nullptr;
     CuePtr c = clone(*this, *src);
-    if (!c->number.empty()) c->number = next_number();
+    int number = std::stoi(next_number());
+    std::function<void(Cue&)> renumber = [&](Cue& x) {      // även cuerna i en grupp får egna nummer
+        if (!x.number.empty()) x.number = std::to_string(number++);
+        for (const auto& ch : x.children) renumber(*ch);
+    };
+    renumber(*c);
     const int at = index_in_list(id);
     list->insert(list->begin() + at + 1, c);
     dirty = true;
@@ -121,6 +159,7 @@ CuePtr Workspace::duplicate(uint32_t id) {
 std::string Workspace::label(uint32_t id) const {
     CuePtr c = id ? find(id) : nullptr;
     if (!c) return "(none)";
+    if (c->type == CueType::List) return "List: " + c->name;
     return (c->number.empty() ? std::string() : c->number + " · ") + c->name;
 }
 
@@ -158,6 +197,7 @@ static const char* type_key(CueType t) {
         case CueType::Group: return "group"; case CueType::Audio: return "audio"; case CueType::Video: return "video";
         case CueType::Image: return "image"; case CueType::Text: return "text"; case CueType::Fade: return "fade";
         case CueType::Stop: return "stop"; case CueType::Wait: return "wait"; case CueType::Memo: return "memo"; case CueType::Ndi: return "ndi";
+        case CueType::List: return "list";
     }
     return "memo";
 }
@@ -182,6 +222,18 @@ static SecondTrigger second_from(const std::string& s) {
 }
 static const char* midi_key(MidiType v) { return v == MidiType::Control ? "control" : v == MidiType::Program ? "program" : "note" ; }
 
+static const char* group_key(GroupMode v) {
+    switch (v) {
+        case GroupMode::Together: return "together"; case GroupMode::Playlist: return "playlist"; case GroupMode::FirstEnter: return "first-enter";
+        case GroupMode::FirstNext: return "first-next"; case GroupMode::Random: return "random";
+    }
+    return "together";
+}
+static GroupMode group_from(const std::string& s) {
+    for (GroupMode v : {GroupMode::Playlist, GroupMode::FirstEnter, GroupMode::FirstNext, GroupMode::Random}) if (s == group_key(v)) return v;
+    return GroupMode::Together;
+}
+
 static json cue_to_json(const Workspace& ws, const Cue& c) {
     json j;
     j["id"] = c.id;
@@ -203,6 +255,8 @@ static json cue_to_json(const Workspace& ws, const Cue& c) {
     } else if (has_audio(c.type)) {
         j["in"] = c.in; j["out"] = c.out; j["loops"] = c.loops; j["audio_track"] = c.audio_track;
         j["level_db"] = c.level_db; j["pan"] = c.pan; j["fade_in"] = c.fade_in;
+        if (c.sound_in > 0) j["sound_in"] = c.sound_in;
+        if (c.sound_out > 0) j["sound_out"] = c.sound_out;
     }
     if (c.type == CueType::Video) j["hold_last_frame"] = c.hold_last_frame;
     if (is_visual(c.type)) {
@@ -226,13 +280,21 @@ static json cue_to_json(const Workspace& ws, const Cue& c) {
         j["target"] = c.target; j["fade_time"] = c.fade_time; j["curve"] = curve_key(c.curve);
         j["fade_level"] = c.fade_level; j["target_level_db"] = c.target_level_db;
         j["fade_opacity"] = c.fade_opacity; j["target_opacity"] = c.target_opacity; j["stop_when_done"] = c.stop_when_done;
+        if (c.fade_advanced)
+            j["advanced"] = {{"pan", {c.fade_pan, c.target_pan}}, {"scale", {c.fade_scale, c.target_scale}},
+                             {"position", {c.fade_position, c.target_x, c.target_y}}, {"rotation", {c.fade_rotation, c.target_rotation}}};
     }
     if (c.type == CueType::Stop) {
         j["target"] = c.target; j["fade_time"] = c.fade_time; j["stop_mode"] = c.stop_mode == StopMode::All ? "all" : "target";
     }
-    if (c.type == CueType::Wait) j["wait_time"] = c.wait_time;
+    if (c.type == CueType::Wait) {
+        j["wait_time"] = c.wait_time;
+        if (c.wait_for_target) { j["wait_for_target"] = true; j["target"] = c.target; }
+    }
     if (c.type == CueType::Group) {
         j["expanded"] = c.expanded;
+        j["group_mode"] = group_key(c.group_mode);
+        j["playlist"] = {{"loop", c.playlist_loop}, {"fade", c.playlist_fade}, {"still", c.playlist_still}};
         json kids = json::array();
         for (const auto& ch : c.children) kids.push_back(cue_to_json(ws, *ch));
         j["children"] = kids;
@@ -265,6 +327,7 @@ static CuePtr cue_from_json(Workspace& ws, const json& j) {
     c->file = ws.resolve(file);
     get(j, "in", c->in); get(j, "out", c->out); get(j, "loops", c->loops); get(j, "audio_track", c->audio_track);
     get(j, "level_db", c->level_db); get(j, "pan", c->pan); get(j, "fade_in", c->fade_in);
+    get(j, "sound_in", c->sound_in); get(j, "sound_out", c->sound_out);
     get(j, "hold_last_frame", c->hold_last_frame);
     get(j, "ndi_source", c->ndi_source); get(j, "ndi_premultiplied", c->ndi_premultiplied);
     get(j, "output", c->output); get(j, "layer", c->layer); get(j, "opacity", c->opacity);
@@ -280,7 +343,26 @@ static CuePtr cue_from_json(Workspace& ws, const json& j) {
     get(j, "fade_level", c->fade_level); get(j, "target_level_db", c->target_level_db);
     get(j, "fade_opacity", c->fade_opacity); get(j, "target_opacity", c->target_opacity); get(j, "stop_when_done", c->stop_when_done);
     s.clear(); get(j, "stop_mode", s); c->stop_mode = s == "all" ? StopMode::All : StopMode::Target;
-    get(j, "wait_time", c->wait_time);
+    if (j.contains("advanced") && j["advanced"].is_object()) {
+        const auto& a = j["advanced"];
+        c->fade_advanced = true;
+        auto part = [&](const char* key, bool& on, std::initializer_list<double*> values) {
+            if (!a.contains(key) || !a[key].is_array() || a[key].size() != values.size() + 1) return;
+            on = a[key][0];
+            size_t n = 1;
+            for (double* v : values) *v = a[key][n++];
+        };
+        part("pan", c->fade_pan, {&c->target_pan});
+        part("scale", c->fade_scale, {&c->target_scale});
+        part("position", c->fade_position, {&c->target_x, &c->target_y});
+        part("rotation", c->fade_rotation, {&c->target_rotation});
+    }
+    get(j, "wait_time", c->wait_time); get(j, "wait_for_target", c->wait_for_target);
+    s.clear(); get(j, "group_mode", s); c->group_mode = group_from(s);
+    if (j.contains("playlist") && j["playlist"].is_object()) {
+        const auto& p = j["playlist"];
+        get(p, "loop", c->playlist_loop); get(p, "fade", c->playlist_fade); get(p, "still", c->playlist_still);
+    }
     get(j, "expanded", c->expanded);
     s.clear(); get(j, "join", s); c->join = join_from(s);
     get(j, "crossfade_time", c->crossfade_time);
@@ -312,7 +394,7 @@ static CuePtr cue_from_json(Workspace& ws, const json& j) {
 std::string Workspace::to_json() const {
     json j;
     j["format"] = "wlcue";
-    j["version"] = 1;
+    j["version"] = lists.size() > 1 ? 2 : 1;       // 0.4.0 och äldre kan bara en lista, och ska säga ifrån i stället för att tappa de andra
     json outs = json::array();
     for (const auto& o : outputs) {
         outs.push_back({{"name", o.name}, {"display", o.display}, {"width", o.width}, {"height", o.height},
@@ -336,11 +418,20 @@ std::string Workspace::to_json() const {
     }
     j["outputs"] = outs;
     j["settings"] = {{"audio_device", settings.audio_device}, {"master_db", settings.master_db},
-                     {"crossfade", settings.crossfade}, {"crossfade_time", settings.crossfade_time},
+                     {"crossfade", settings.crossfade}, {"crossfade_time", settings.crossfade_time}, {"crossfade_stops", settings.crossfade_stops},
                      {"panic_fade", settings.panic_fade}, {"vsync", settings.vsync}};
-    json list = json::array();
-    for (const auto& c : cues) list.push_back(cue_to_json(*this, *c));
-    j["cues"] = list;
+    auto cues_of = [&](const Cue& l) {
+        json list = json::array();
+        for (const auto& c : l.children) list.push_back(cue_to_json(*this, *c));
+        return list;
+    };
+    if (lists.size() == 1) {
+        j["list"] = {{"id", lists[0]->id}, {"name", lists[0]->name}};
+        j["cues"] = cues_of(*lists[0]);
+    } else {
+        j["lists"] = json::array();
+        for (const auto& l : lists) j["lists"].push_back({{"id", l->id}, {"name", l->name}, {"cues", cues_of(*l)}});
+    }
     return j.dump(2);
 }
 
@@ -348,8 +439,9 @@ bool Workspace::from_json(const std::string& text, std::string& error) {
     json j = json::parse(text, nullptr, false);
     if (j.is_discarded() || !j.is_object()) { error = "The file is not a WL Cue workspace"; return false; }
     if (j.value("format", "") != "wlcue") { error = "The file is not a WL Cue workspace"; return false; }
-    if (j.value("version", 1) > 1) { error = "The workspace was made by a newer version of WL Cue"; return false; }
-    cues.clear();
+    if (j.value("version", 1) > 2) { error = "The workspace was made by a newer version of WL Cue"; return false; }
+    lists.clear();
+    const uint32_t shown = current;
     outputs.clear();
     next_id = 1;
     try {
@@ -395,11 +487,12 @@ bool Workspace::from_json(const std::string& text, std::string& error) {
                 return r.output < 0 || r.output >= int(outputs.size()) || outputs[size_t(r.output)].stage; }), s.regions.end());
         if (outputs.empty()) outputs.push_back(Output{});
         // En visning som är gjord i en äldre version ska låta och se ut som förut tills man själv slår på det.
-        settings.crossfade = false;
+        settings.crossfade = settings.crossfade_stops = false;
         if (j.contains("settings")) {
             const auto& s = j["settings"];
             get(s, "audio_device", settings.audio_device); get(s, "master_db", settings.master_db);
             get(s, "crossfade", settings.crossfade); get(s, "crossfade_time", settings.crossfade_time);
+            get(s, "crossfade_stops", settings.crossfade_stops);
             get(s, "panic_fade", settings.panic_fade); get(s, "vsync", settings.vsync);
         }
         // Id:n först, så att nya id aldrig krockar med sparade.
@@ -409,10 +502,20 @@ bool Workspace::from_json(const std::string& text, std::string& error) {
                 if (c.contains("children")) scan(c["children"]);
             }
         };
-        scan(j.value("cues", json::array()));
-        for (const auto& c : j.value("cues", json::array())) cues.push_back(cue_from_json(*this, c));
+        const json one = json::array({{{"id", 0}, {"name", "Main list"}, {"cues", j.value("cues", json::array())}}});
+        json all = j.contains("lists") && j["lists"].is_array() && !j["lists"].empty() ? j["lists"] : one;
+        if (!j.contains("lists") && j.contains("list")) { all[0]["id"] = j["list"].value("id", 0u); all[0]["name"] = j["list"].value("name", "Main list"); }
+        for (const auto& l : all) { next_id = std::max(next_id, l.value("id", 0u) + 1); scan(l.value("cues", json::array())); }
+        for (const auto& l : all) {
+            const CuePtr made = add_list(l.value("name", "List"));
+            if (const uint32_t id = l.value("id", 0u); id > 0 && id < 0x7fffffff) made->id = id;
+            for (const auto& c : l.value("cues", json::array())) made->children.push_back(cue_from_json(*this, c));
+        }
+        current = shown;
+        current = list()->id;            // finns listan inte längre visas den första
     } catch (const std::exception& e) {
         error = std::string("The workspace is damaged: ") + e.what();
+        if (lists.empty()) add_list("Main list");
         return false;
     }
     dirty = false;

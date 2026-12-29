@@ -18,5 +18,9 @@ void apply_theme(float scale);
 void load_fonts(float scale, float density = 1.0f);   // density: bildpunkter per punkt (Retina = 2)
 extern ImFont* font_big;     // GO-knappen och cuenamnet i standby
 extern ImFont* font_mono;    // tider
+// Cuelistans fyra storlekar: typsnitt för text och tider
+constexpr int LIST_SIZES = 4;
+extern ImFont* font_list[LIST_SIZES];
+extern ImFont* font_list_mono[LIST_SIZES];
 
 }

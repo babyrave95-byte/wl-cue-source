@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 # Versionen står bara här. Programmet, .exe-filens egenskaper och zip-filens namn hämtar den härifrån,
 # och paketeringen stannar om website/info.json har en annan version.
-project(WLCue VERSION 0.4.0 LANGUAGES C CXX)
+project(WLCue VERSION 0.5.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -130,6 +130,7 @@ add_executable(wlcue
     src/show/mapping.cpp
     src/show/engine.cpp
     src/ui/ui.cpp
+    src/ui/clip_view.cpp
     src/ui/mapping_window.cpp
     src/ui/theme.cpp
     src/ui/logo.cpp

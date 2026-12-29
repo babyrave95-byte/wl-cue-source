@@ -18,11 +18,11 @@ struct Show {
     Workspace ws;
     audio::Mixer mixer;
     Engine e{ws, mixer};
-    Show() { ws.settings.crossfade_time = 0.4; ws.settings.panic_fade = 0.3; e.min_go_interval = 0; }
+    Show() { ws.settings.crossfade_time = 0.4; ws.settings.panic_fade = 0.3; ws.settings.crossfade_stops = false; e.min_go_interval = 0; }
     CuePtr add(CueType t, int layer = 1) {
         auto c = ws.make(t);
         c->layer = layer;
-        ws.cues.push_back(c);
+        ws.cues().push_back(c);
         if (!e.playhead) e.set_playhead(c->id);
         return c;
     }
@@ -79,6 +79,7 @@ int main() {
         auto g = s.add(CueType::Group), next = s.add(CueType::Text);
         auto g1 = s.ws.make(CueType::Text), g2 = s.ws.make(CueType::Text);
         g2->pre_wait = 0.05;
+        g->group_mode = GroupMode::Together;
         g->children = {g1, g2};
         g->cont = Continue::AutoFollow;
         auto a = s.add(CueType::Text), b = s.add(CueType::Text), slide = s.add(CueType::Text);
@@ -167,8 +168,286 @@ int main() {
         std::string err;
         s.ws.from_json(s.ws.to_json(), err);
         s.e.rebind();
-        s.ws.cues[0]->opacity = 0.7; s.run(0.02);
-        CHECK(std::abs(s.of(s.ws.cues[0])->out_opacity - 0.7) < 1e-9);
+        s.ws.cues()[0]->opacity = 0.7; s.run(0.02);
+        CHECK(std::abs(s.of(s.ws.cues()[0])->out_opacity - 0.7) < 1e-9);
+    }
+    {   // Övergången tar med sig allt annat i samma lista, men inte andra listor, och inte det som samma GO startade.
+        Show s;
+        s.ws.settings.crossfade_stops = true;
+        auto back = s.add(CueType::Text, 0), title = s.add(CueType::Text, 5), a = s.add(CueType::Text), top = s.add(CueType::Text, 7);
+        back->cont = Continue::AutoContinue; back->post_wait = 0.05;
+        top->join = Join::Above;
+        const auto other = s.ws.add_list("Other");
+        auto far = s.ws.make(CueType::Text);
+        other->children.push_back(far);
+        s.e.start(far); s.run(0.02);
+        CHECK(s.ws.list() != other);
+        s.e.go(); s.run(0.6);
+        CHECK(s.of(back) && s.of(title) && !s.of(title)->stop_fade);       // auto-continue med väntetid hör ihop
+        s.e.go(); s.run(0.2);
+        CHECK(s.of(back) && s.of(back)->stop_fade > 0 && s.of(a));
+        s.run(0.4);
+        CHECK(!s.of(back) && !s.of(title) && s.of(a) && s.of(far));
+        s.e.go(); s.run(0.5);
+        CHECK(s.of(a) && s.of(top));                                       // "play on top" rör inget
+    }
+    {   // Starta första cuen och gå in i gruppen
+        Show s;
+        auto g = s.add(CueType::Group), next = s.add(CueType::Text);
+        auto a = s.ws.make(CueType::Text), off = s.ws.make(CueType::Text), b = s.ws.make(CueType::Text);
+        off->armed = false;
+        g->children = {off, a, b};
+        g->expanded = false;
+        g->cont = Continue::AutoFollow;
+        b->duration = 0.3;
+        CHECK(g->group_mode == GroupMode::FirstEnter);
+        s.e.go(); s.run(0.05);
+        CHECK(g->expanded && s.of(g) && s.of(a) && !s.of(b) && s.e.playhead == b->id);
+        s.e.go(); s.run(0.1);
+        CHECK(s.of(b) && s.of(a) && s.of(a)->leaving_to == s.of(b)->serial && s.e.playhead == next->id && !s.of(next));
+        s.run(0.6);
+        CHECK(!s.of(g) && !s.of(b) && s.of(next));                         // gruppens auto-follow efter den sista
+        // Gruppen har hunnit ta slut mellan två GO
+        s.e.stop_all(0); s.run(0.02);
+        a->duration = 0.05;
+        s.e.set_playhead(g->id); s.e.go(); s.run(0.2);
+        CHECK(!s.of(g) && !s.of(next) && s.e.playhead == b->id);
+        s.e.go(); s.run(0.02);
+        CHECK(s.of(g) && s.of(b) && s.of(b)->parent_group == s.of(g)->serial);
+        s.e.stop_cue(g->id); s.e.stop_cue(g->id); s.run(0.02);
+        CHECK(s.e.instances().empty());
+        s.e.set_playhead(g->id); s.e.move_playhead(1);
+        CHECK(s.e.playhead == off->id);
+        s.e.move_playhead(3);
+        CHECK(s.e.playhead == next->id);
+        g->group_mode = GroupMode::Together;
+        s.e.move_playhead(-1);
+        CHECK(s.e.playhead == g->id);
+    }
+    {   // Första cuen och förbi, och slumpvis utan upprepning
+        Show s;
+        auto g = s.add(CueType::Group), next = s.add(CueType::Text);
+        auto a = s.ws.make(CueType::Text), b = s.ws.make(CueType::Text), c = s.ws.make(CueType::Text);
+        g->children = {a, b, c};
+        g->group_mode = GroupMode::FirstNext;
+        s.e.go(); s.run(0.02);
+        CHECK(s.of(a) && !s.of(b) && s.e.playhead == next->id);
+        s.e.stop_all(0); s.run(0.02);
+        g->group_mode = GroupMode::Random;
+        int seen = 0;
+        for (int k = 0; k < 3; ++k) {
+            s.e.start(g); s.run(0.02);
+            CHECK(s.e.instances().size() == 2);
+            seen |= s.of(a) ? 1 : s.of(b) ? 2 : 4;
+            s.e.stop_all(0); s.run(0.02);
+        }
+        CHECK(seen == 7);
+    }
+    {   // Spellista med slinga och egen övergång. En text ovanpå i samma lager får vara kvar.
+        Show s;
+        s.ws.settings.crossfade_stops = true;
+        auto g = s.add(CueType::Group), text = s.add(CueType::Text);
+        auto a = s.ws.make(CueType::Text), b = s.ws.make(CueType::Text), broken = s.ws.make(CueType::Video);
+        g->children = {a, broken, b};
+        g->group_mode = GroupMode::Playlist;
+        g->playlist_loop = true; g->playlist_fade = 0.2; g->playlist_still = 0.5;
+        text->join = Join::Above;
+        s.e.go(); s.run(0.1);
+        CHECK(s.of(a) && !s.of(b) && s.of(g) && s.e.playhead == text->id);
+        s.e.go(); s.run(0.3);                                              // 0,4 s: mitt i övergången
+        CHECK(s.of(a) && s.of(b) && s.of(a)->leaving_to == s.of(b)->serial && s.of(b)->mix > 0 && s.of(b)->mix < 1);
+        CHECK(s.of(b)->crossfade == 0.2 && s.of(b)->order < s.of(text)->order);
+        s.run(0.14);
+        CHECK(!s.of(a) && s.of(b) && s.of(text));
+        s.run(0.2);
+        CHECK(s.of(a) && s.of(text));                                      // slingan
+        s.e.stop_cue(g->id); s.run(0.5);
+        CHECK(!s.of(g) && !s.of(a) && !s.of(b) && s.of(text));
+        // Utan slinga tar den slut, och gruppens auto-follow startar nästa
+        g->playlist_loop = false; g->cont = Continue::AutoFollow; text->join = Join::Default;
+        s.e.stop_all(0); s.run(0.02);
+        s.e.start(g); s.run(0.7);
+        CHECK(s.of(g) && !s.of(text));
+        s.run(0.3);
+        CHECK(!s.of(g) && s.of(text));
+        // Går ingen cue att starta tar gruppen slut
+        s.e.stop_all(0); g->children = {broken}; g->playlist_loop = true; g->cont = Continue::None;
+        s.e.start(g); s.run(0.05);
+        CHECK(s.e.instances().empty());
+        // En enda cue i slinga
+        g->children = {a}; s.e.start(g); s.run(0.6);
+        CHECK(s.of(a));
+        // Nästa vanliga cue ersätter hela spellistan
+        s.e.start(text); s.run(1.0);
+        CHECK(!s.of(g) && !s.of(a) && s.of(text));
+    }
+    {   // Auto-follow med minustid: nästa startar innan den förra är slut, och övergången är lika lång
+        Show s;
+        auto a = s.add(CueType::Text), b = s.add(CueType::Text), c = s.add(CueType::Text, 3);
+        a->duration = 0.6; a->cont = Continue::AutoFollow; a->post_wait = -0.3;
+        b->duration = 0.4; b->cont = Continue::AutoFollow; b->post_wait = -5;   // längre än cuen: direkt
+        s.e.go(); s.run(0.2);
+        CHECK(!s.of(b));
+        s.run(0.2);
+        CHECK(s.of(a) && s.of(b) && std::abs(s.of(b)->crossfade - 0.3) < 0.03 && s.of(a)->leaving_to);
+        CHECK(s.of(c));
+        s.run(0.4);
+        CHECK(!s.of(a) && s.of(c) && s.e.instances().size() <= 2);
+        // En grupp som spelar allt samtidigt räknas från den som slutar sist
+        s.e.stop_all(0); s.run(0.02);
+        auto g = s.ws.make(CueType::Group);
+        g->group_mode = GroupMode::Together;
+        auto x = s.ws.make(CueType::Text), y = s.ws.make(CueType::Text);
+        x->duration = 0.2; y->duration = 0.6;
+        g->children = {x, y}; g->cont = Continue::AutoFollow; g->post_wait = -0.2;
+        s.ws.cues().insert(s.ws.cues().begin() + 2, g);
+        s.e.start(g); s.run(0.3);
+        CHECK(!s.of(c));
+        s.run(0.2);
+        CHECK(s.of(c) && s.of(y));
+    }
+    {   // Fade, stopp och vänta på grupper och listor, och fade av allt en cue har
+        Show s;
+        s.ws.settings.crossfade = false;
+        auto g = s.add(CueType::Group), loose = s.add(CueType::Text, 2), after = s.add(CueType::Text, 3);
+        auto a = s.ws.make(CueType::Text), b = s.ws.make(CueType::Text);
+        g->group_mode = GroupMode::Together; g->children = {a, b};
+        b->scale = 0.5;
+        const auto main = s.ws.list(), ctl = s.ws.add_list("Control");
+        auto put = [&](CueType t, uint32_t target) { auto c = s.ws.make(t); c->target = target; ctl->children.push_back(c); return c; };
+        auto move = put(CueType::Fade, g->id), out = put(CueType::Fade, main->id), stop = put(CueType::Stop, main->id), wait = put(CueType::Wait, main->id), done = put(CueType::Text, 0);
+        move->fade_time = 0.2; move->curve = Curve::Linear; move->fade_opacity = move->fade_level = move->stop_when_done = false;
+        move->fade_advanced = move->fade_scale = move->fade_position = move->fade_rotation = move->fade_pan = true;
+        move->target_scale = 2; move->target_x = 100; move->target_y = -50; move->target_rotation = 90; move->target_pan = -1;
+        s.e.start(g); s.e.start(loose); s.run(0.02);
+        s.e.start(move); s.run(0.1);
+        CHECK(s.of(b)->live.scale > 0.8 && s.of(b)->live.scale < 1.7);
+        s.run(0.2);
+        CHECK(s.of(a)->live.scale == 2 && s.of(b)->live.scale == 2 && s.of(a)->live.pos_x == 100 && s.of(a)->live.pos_y == -50 && s.of(a)->live.rotation == 90 && s.of(a)->live.pan == -1);
+        CHECK(s.of(loose)->live.scale == 1 && a->scale == 1);
+        a->scale = 1.5; s.run(0.02);
+        CHECK(s.of(a)->live.scale == 1.5 && s.of(a)->live.pos_x == 100);
+        wait->wait_for_target = true; wait->cont = Continue::AutoFollow;
+        s.e.start(wait); s.run(0.1);
+        CHECK(s.of(wait) && !s.of(done));
+        out->fade_time = 0.2;
+        s.e.start(out); s.run(0.1);
+        CHECK(s.of(a)->out_opacity < 1 && s.of(loose)->out_opacity < 1);
+        s.run(0.2);
+        CHECK(!s.of(a) && !s.of(g) && !s.of(loose) && !s.of(wait) && s.of(done));
+        s.e.start(loose); s.e.start(g); s.run(0.02);
+        stop->fade_time = 0.1; s.e.start(stop); s.run(0.2);
+        CHECK(!s.of(loose) && !s.of(g) && !s.of(a) && s.of(done));
+        // En stopp-cue i listan som den stoppar stannar inte sig själv, och kedjan går vidare
+        auto self = s.ws.make(CueType::Stop);
+        self->target = main->id; self->cont = Continue::AutoFollow;
+        s.ws.cues().insert(s.ws.cues().begin() + 2, self);
+        s.e.start(loose); s.run(0.02); s.e.start(self); s.run(0.05);
+        CHECK(!s.of(loose) && s.of(after));
+    }
+    {   // Varje lista har sin egen standby
+        Show s;
+        auto a = s.add(CueType::Text), b = s.add(CueType::Text);
+        const auto one = s.ws.list(), two = s.ws.add_list("Two");
+        auto x = s.ws.make(CueType::Text);
+        two->children.push_back(x);
+        s.e.go(); s.run(0.02);
+        s.e.show_list(two->id);
+        CHECK(s.e.playhead == x->id && s.of(a) && s.e.list_playing(one->id) && !s.e.list_playing(two->id));
+        s.e.go(); s.run(0.02);
+        CHECK(s.e.playhead == 0 && s.of(x));
+        s.e.show_list(one->id); CHECK(s.e.playhead == b->id);
+        s.e.show_list(two->id); CHECK(s.e.playhead == 0);
+        s.e.set_playhead(a->id); CHECK(s.ws.list() == one && s.e.playhead == a->id);
+        // GO i en lista som inte visas flyttar bara den listans standby
+        auto y = s.ws.make(CueType::Text);
+        two->children.push_back(y);
+        s.e.show_list(two->id); s.e.set_playhead(x->id); s.e.show_list(one->id);
+        CHECK(s.e.standby_of(two->id) == x->id);
+        s.e.go(two->id); s.run(0.02);
+        CHECK(s.of(x) && s.ws.list() == one && s.e.playhead == a->id && s.e.standby_of(two->id) == y->id);
+        s.e.go(two->id); s.run(0.02);
+        CHECK(s.of(y) && s.e.standby_of(two->id) == 0);
+        s.e.go(two->id); s.e.show_list(two->id); CHECK(s.e.playhead == 0);
+    }
+    {   // Spola i ett klipp som spelar, som är pausat och som loopar. Ljudets egen toning, och start en bit in
+        Show s;
+        // Ljudet måste mixas för att ta slut. Utan ljudkort görs det för hand, i takt med klockan.
+        int64_t mixed = 0;
+        auto play = [&](double seconds) {
+            std::vector<float> out;
+            for (const double end = s.e.now() + seconds; s.e.now() < end;) {
+                const int n = int(int64_t(s.e.now() * audio::Mixer::RATE) - mixed);
+                out.resize(size_t(n) * 2);
+                if (n > 0) s.mixer.render(out.data(), n);
+                mixed += n;
+                s.run(0.004);
+            }
+        };
+        s.ws.settings.crossfade = true;
+        auto a = s.add(CueType::Audio), b = s.add(CueType::Audio), l = s.add(CueType::Audio);
+        a->file = wav(4); b->file = wav(4); l->file = wav(1);
+        l->loops = 3; b->in = 1; b->out = 3;
+        a->sound_out = 1;
+        s.e.start(a); play(0.1);
+        CHECK(s.of(a) && s.of(a)->out_gain > 0.99);
+        s.e.seek(s.of(a), 3.5); CHECK(s.e.seeking(*s.of(a)) == 3.5);
+        play(0.2);
+        CHECK(s.e.seeking(*s.of(a)) < 0 && s.of(a)->elapsed(s.e.now()) > 3.5 && s.of(a)->elapsed(s.e.now()) < 3.75);
+        CHECK(s.of(a)->out_gain < 0.6 && s.of(a)->out_gain > 0.05);
+        s.e.toggle_pause(s.of(a));
+        s.e.seek(s.of(a), 1); s.e.seek(s.of(a), 2); play(0.2);           // den sista platsen gäller
+        CHECK(s.of(a)->state == RunState::Paused && std::abs(s.of(a)->elapsed(s.e.now()) - 2) < 0.01 && s.of(a)->out_gain > 0.99);
+        s.e.toggle_pause(s.of(a)); play(0.1);
+        CHECK(s.of(a)->elapsed(s.e.now()) > 2.05 && s.of(a)->elapsed(s.e.now()) < 2.3);
+        s.e.start_from(b, 1.5); play(0.15);                               // övergången börjar från noll fast klippet börjar en bit in
+        CHECK(s.of(b) && s.of(b)->elapsed(s.e.now()) > 1.5 && s.of(b)->mix > 0 && s.of(b)->mix < 0.7 && s.of(a) && s.of(a)->leaving_to);
+        play(0.7);
+        CHECK(!s.of(b) && !s.of(a));                                      // slut efter två sekunder
+        s.e.start(l); play(0.1);
+        s.e.seek(s.of(l), 2.7); play(0.15);
+        CHECK(s.of(l) && s.of(l)->elapsed(s.e.now()) > 2.7);
+        play(0.5); CHECK(!s.of(l));
+        s.e.start(l); play(0.02); s.e.seek(s.of(l), 1.8); s.e.stop_all(0); play(0.1);
+        CHECK(!s.of(l));
+    }
+    {   // En pausad cue står still medan den tonar ut, vare sig den stoppas ensam eller med Stoppa allt
+        for (const bool all : {false, true}) {
+            Show s;
+            auto a = s.add(CueType::Audio), t = s.add(CueType::Text, 2);
+            a->file = wav(4);
+            s.e.start(a); s.e.start(t); s.run(0.2);
+            s.e.pause_all();
+            const auto i = s.of(a), k = s.of(t);
+            const double at = i->elapsed(s.e.now());
+            if (all) s.e.stop_all(0.3); else { s.e.stop(a, 0.3); s.e.stop(t, 0.3); }
+            s.e.resume_all();                        // P under uttoningen startar den inte heller
+            s.run(0.15);
+            CHECK(i->state == RunState::Paused && i->voice && i->voice->paused && i->elapsed(s.e.now()) == at);
+            CHECK(k->state == RunState::Paused && k->out_opacity > 0.05 && k->out_opacity < 0.95);
+            s.run(0.3);
+            CHECK(!s.of(a) && !s.of(t));
+        }
+    }
+    {   // Stoppa allt tonar ut även det som ligger i grupper, och grupper i grupper
+        Show s;
+        auto g = s.add(CueType::Group), loose = s.add(CueType::Text, 5);
+        auto a = s.ws.make(CueType::Text), in = s.ws.make(CueType::Group), b = s.ws.make(CueType::Text);
+        g->group_mode = in->group_mode = GroupMode::Together;
+        b->layer = 2;
+        g->children = {a, in}; in->children = {b};
+        s.e.start(g); s.e.start(loose); s.run(0.05);
+        CHECK(s.of(a) && s.of(b));
+        s.e.stop_all(0.4); s.run(0.2);
+        for (const auto& c : {a, b, loose}) CHECK(s.of(c) && s.of(c)->out_opacity > 0.1 && s.of(c)->out_opacity < 0.9);
+        s.run(0.35);
+        CHECK(!s.of(a) && !s.of(b) && !s.of(loose) && !s.of(g));
+        // En lång uttoning som redan pågår kortas, den klipps inte
+        s.e.start(loose); s.run(0.02);
+        s.e.stop(loose, 30); s.run(0.05);
+        s.e.stop_all(0.3); s.run(0.1);
+        CHECK(s.of(loose) && s.of(loose)->out_opacity < 0.95);
+        s.run(0.3); CHECK(!s.of(loose));
     }
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "engine test ok\n";

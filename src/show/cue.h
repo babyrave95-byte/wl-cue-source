@@ -7,11 +7,19 @@
 
 namespace show {
 
-enum class CueType { Group, Audio, Video, Image, Text, Fade, Stop, Wait, Memo, Ndi };
+enum class CueType { Group, Audio, Video, Image, Text, Fade, Stop, Wait, Memo, Ndi, List };   // List = en hel cuelista, bara överst i arbetsfilen
 enum class Continue { None, AutoContinue, AutoFollow };
 enum class Fit { Fit, Fill, Stretch, Native };
 enum class Curve { Linear, SCurve, Exponential };
 enum class StopMode { Target, All };
+// Vad GO på en grupp gör. Namnen följer QLab 5.
+enum class GroupMode {
+    Together,                            // allt inuti samtidigt (Timeline)
+    Playlist,                            // en i taget, med egen övergång och slinga
+    FirstEnter,                          // första cuen startar, och standby går in i gruppen
+    FirstNext,                           // första cuen startar, och standby går förbi gruppen
+    Random                               // en slumpvis vald cue startar, och standby går förbi gruppen
+};
 // Vad som händer med det som redan spelar när cuen startar. Bild: samma utgång och lager. Ljud: andra ljud-cuer.
 enum class Join { Default, Crossfade, Above, Below };         // Default = visningens inställning
 enum class SecondTrigger { StartAgain, Nothing, Stop, StopNow, Restart };   // cuen startas medan den redan spelar
@@ -24,6 +32,8 @@ const char* continue_name(Continue c);
 bool is_visual(CueType t);
 bool has_audio(CueType t);
 bool has_target(CueType t);
+struct Cue;
+bool uses_target(const Cue& c);          // fade, stopp av ett mål, och vänta på ett mål
 
 struct MidiMessage { MidiType type = MidiType::NoteOn; int channel = 1, number = 0, value = 0; };
 struct MidiTrigger {
@@ -42,7 +52,7 @@ struct Cue {
     std::string notes;
     float color[3] = {0, 0, 0};          // 0,0,0 = ingen färgmarkering
     bool armed = true;                   // avstängd cue hoppas över
-    double pre_wait = 0, post_wait = 0;
+    double pre_wait = 0, post_wait = 0;  // efterväntan under noll (bara auto-follow): nästa startar så långt innan den här är slut
     Continue cont = Continue::None;
 
     // Media (ljud, video, bild)
@@ -54,6 +64,7 @@ struct Cue {
     double level_db = 0;                 // ljudnivå
     double pan = 0;                      // -1..1
     double fade_in = 0;                  // inbyggd intoning vid start (ljud och opacitet)
+    double sound_in = 0, sound_out = 0;  // toning av bara ljudet i början och i slutet av klippet. Ljud-cuer har sin intoning i fade_in
 
     // NDI in
     std::string ndi_source;              // "DATOR (Källa)"
@@ -104,14 +115,22 @@ struct Cue {
     bool fade_opacity = true;
     double target_opacity = 0.0;
     bool stop_when_done = true;          // stoppa målet när fadningen är klar
+    bool fade_advanced = false;          // visa och använd även de här:
+    bool fade_pan = false, fade_scale = false, fade_position = false, fade_rotation = false;
+    double target_pan = 0, target_scale = 1, target_x = 0, target_y = 0, target_rotation = 0;
     StopMode stop_mode = StopMode::Target;
 
     // Vänta
     double wait_time = 5.0;
+    bool wait_for_target = false;        // vänta tills målet (en cue, grupp eller lista) har spelat klart
 
     // Grupp
     std::vector<std::shared_ptr<Cue>> children;
     bool expanded = true;
+    GroupMode group_mode = GroupMode::Together;   // nya grupper får FirstEnter. Filer utan inställningen spelar allt samtidigt, som förut
+    bool playlist_loop = false;
+    double playlist_fade = 1.0;          // övergången mellan cuerna i en spellista
+    double playlist_still = 5.0;         // så länge visas en bild, text eller NDI utan egen längd
 };
 using CuePtr = std::shared_ptr<Cue>;
 
@@ -164,10 +183,20 @@ struct Settings {
     double master_db = 0;
     bool crossfade = true;               // nästa cue tonar över från det som spelar i samma lager
     double crossfade_time = 1.0;
+    bool crossfade_stops = true;         // övergången tonar även ut allt annat som spelar i samma lista
     double panic_fade = 1.0;             // Stoppa allt tonar ut så här länge (sekunder). Två tryck = direkt.
     bool vsync = true;
     bool show_perf = false;
 };
+
+// De nio färgerna att märka cuer med.
+struct CueColor { const char* name; float rgb[3]; };
+const std::vector<CueColor>& cue_colors();
+
+// Typsnitt som finns på både Windows och Mac. I cuen sparas "preset:<namn>", så att visningen fungerar på båda.
+struct FontPreset { const char* name; const char* windows; const char* mac; };
+const std::vector<FontPreset>& font_presets();
+extern const char* const FONT_PRESET;    // "preset:"
 
 bool has_triggers(const Cue& c);
 // previous = förra värdet från samma kontroll (Control), så att en ratt inte startar cuen om och om igen.

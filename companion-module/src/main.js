@@ -20,7 +20,7 @@ class WlCue extends InstanceBase {
 
   getConfigFields() {
     return [
-      { type: 'static-text', id: 'info', width: 12, label: '', value: 'Needs WL Cue 0.2.0 or later. In WL Cue, open Window, Settings. If Companion runs on another computer, choose "The whole network" under Bitfocus Companion.' },
+      { type: 'static-text', id: 'info', width: 12, label: '', value: 'Needs WL Cue 0.2.0 or later, and 0.5.1 or later for several cue lists. In WL Cue, open Window, Settings. If Companion runs on another computer, choose "The whole network" under Bitfocus Companion.' },
       { type: 'textinput', id: 'host', label: 'IP address of the computer with WL Cue', width: 8, default: '127.0.0.1', tooltip: '127.0.0.1 is this computer' },
       { type: 'number', id: 'port', label: 'Companion port', width: 4, default: PORT, min: 1, max: 65535 },
     ]
@@ -76,7 +76,7 @@ class WlCue extends InstanceBase {
   /** The cues and outputs are part of the definitions, so renew these when they change. */
   define() {
     const { show } = this.data
-    const shape = JSON.stringify([this.label, show?.cues.map((c) => [c.id, c.number, c.name, c.type, c.depth]), show?.outputs.map((o) => o.name)])
+    const shape = JSON.stringify([this.label, show?.cues.map((c) => [c.id, c.number, c.name, c.type, c.depth, c.list]), show?.outputs.map((o) => o.name), show?.lists?.map((l) => [l.id, l.name])])
     // Keep the lists after a lost connection, so that open menus and buttons do not lose their choices.
     if (shape === this.shape || (this.shape && !show)) return
     this.shape = shape

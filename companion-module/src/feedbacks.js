@@ -18,14 +18,15 @@ function barStyle(image, progress, colour) {
 
 /** Which feedbacks depend on what, so that only those are worked out again. Several need both: which cue it is, and what it does. */
 const USES = {
-  state: ['cuestate', 'cuestandby', 'cuebar', 'anyplaying', 'anypaused', 'timebelow', 'timebar', 'nosignal', 'endoflist', 'live', 'masterlevel', 'error'],
-  show: ['cuestate', 'cuestandby', 'cuebar', 'timebelow', 'timebar', 'endoflist', 'cuedisarmed', 'cuecolour', 'edited', 'test'],
+  state: ['listshown', 'liststate', 'listend', 'listbar', 'cuestate', 'cuestandby', 'cuebar', 'anyplaying', 'anypaused', 'timebelow', 'timebar', 'nosignal', 'endoflist', 'live', 'masterlevel', 'error'],
+  show: ['listshown', 'liststate', 'listend', 'listbar', 'cuestate', 'cuestandby', 'cuebar', 'timebelow', 'timebar', 'endoflist', 'cuedisarmed', 'cuecolour', 'edited', 'test'],
 }
 
 function getFeedbacks({ data, isConnected }) {
   const boolean = (name, options, defaultStyle, callback) => ({ type: 'boolean', name, options, defaultStyle, callback: (f, context) => callback(f.options, context) })
   const parse = (context, v) => context.parseVariablesInString(String(v ?? ''))
   const cueOf = async (o, context) => F.findCue(data, await parse(context, o.cue))
+  const listOf = async (o, context) => F.findList(data, await parse(context, o.list))
   const green = { bgcolor: C.green, color: C.white }, amber = { bgcolor: C.standby, color: C.black }, red = { bgcolor: C.red, color: C.white }
   const barColour = (run) => (run.state === 'running' ? C.green : C.standby)
 
@@ -40,6 +41,14 @@ function getFeedbacks({ data, isConnected }) {
     cuedisarmed: boolean('Cue: is disarmed', [F.cue(data)], { color: C.dim }, async (o, context) => (await cueOf(o, context))?.armed === false),
     cuecolour: { type: 'advanced', name: 'Cue: text in the colour of the cue', options: [F.cue(data)], callback: async ({ options: o }, context) => { const c = await cueOf(o, context); return c?.color ? { color: F.rgb(c.color) } : {} } },
     cuebar: { type: 'advanced', name: 'Cue: progress bar', options: [F.cue(data)], callback: async ({ options: o, image }, context) => { const r = F.playOf(data, await cueOf(o, context)); return r ? barStyle(image, r.progress, barColour(r)) : {} } },
+
+    listshown: boolean('Cue list: is shown', [F.cueList(data)], { bgcolor: C.blue, color: C.white }, async (o, context) => { const l = await listOf(o, context); return !!l && data.state?.list === l.id }),
+    liststate: boolean('Cue list: state', [F.cueList(data), F.dropdown('state', 'State', STATES)], green, async (o, context) => {
+      const l = await listOf(o, context), runs = F.runsOf(data, l)
+      return !!l && !!data.state && (o.state === 'stopped' ? !runs.length : runs.some((r) => isState(r, o.state)))
+    }),
+    listend: boolean('Cue list: at the end', [F.cueList(data)], { color: C.dim }, async (o, context) => { const l = await listOf(o, context); return !!l && !!data.state && !F.standbyOf(data, l) }),
+    listbar: { type: 'advanced', name: 'Cue list: progress bar', options: [F.cueList(data)], callback: async ({ options: o, image }, context) => { const r = F.current(data, F.runsOf(data, await listOf(o, context))); return r ? barStyle(image, r.progress, barColour(r)) : {} } },
 
     anyplaying: boolean('Something is playing', [], green, () => !!data.state?.running.length),
     anypaused: boolean('Something is paused', [], amber, () => !!data.state?.running.some((r) => r.state === 'paused')),

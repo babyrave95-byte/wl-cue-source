@@ -1,4 +1,5 @@
 #include "render/text_raster.h"
+#include "show/cue.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STBTT_STATIC
@@ -75,10 +76,37 @@ std::string default_font_path() {
     return {};
 }
 
+std::string font_file(const std::string& font) {
+    const std::string prefix = show::FONT_PRESET;
+    if (font.compare(0, prefix.size(), prefix) != 0) return font;
+    static std::map<std::string, std::string> found;     // frågas varje bildruta medan listan med typsnitt är öppen
+    const auto known = found.find(font);
+    if (known != found.end()) return known->second;
+    std::string& file = found[font];
+    for (const auto& f : show::font_presets()) {
+        if (font != prefix + f.name) continue;
+#if defined(_WIN32)
+        const std::vector<std::string> places = {std::string("C:\\Windows\\Fonts\\") + f.windows};
+#elif defined(__APPLE__)
+        const std::vector<std::string> places = {std::string("/System/Library/Fonts/Supplemental/") + f.mac, std::string("/Library/Fonts/") + f.mac};
+#else
+        const std::vector<std::string> places = {std::string("/usr/share/fonts/truetype/msttcorefonts/") + f.windows};
+#endif
+        std::error_code ec;
+        for (const auto& p : places) if (std::filesystem::exists(p, ec)) { file = p; break; }
+    }
+    return file;
+}
+
 TextImage rasterize_text(const std::string& utf8, const TextStyle& st, std::string& error) {
     TextImage img;
-    const std::string path = st.font_path.empty() ? default_font_path() : st.font_path;
+    std::string path = font_file(st.font_path);
     auto font = path.empty() ? nullptr : load_font(path);
+    if (!font) {
+        // Saknas typsnittet på den här datorn visas texten ändå, med systemets.
+        path = default_font_path();
+        font = path.empty() ? nullptr : load_font(path);
+    }
     if (!font) { error = "Font not found: " + (path.empty() ? std::string("(none)") : path); return img; }
     const float scale = stbtt_ScaleForPixelHeight(&font->info, std::max(4.0f, st.size_px));
     int ascent = 0, descent = 0, gap = 0;

@@ -65,21 +65,23 @@ int main() {
     a->file = clip;
     a->loops = 0;
     a->pos_x = 12.5;
-    ws.cues.push_back(a);
+    a->sound_in = 0.5;
+    a->sound_out = 2;
+    ws.cues().push_back(a);
     auto g = ws.make(CueType::Group);
-    ws.cues.push_back(g);
+    ws.cues().push_back(g);
     auto t = ws.make(CueType::Text);
     t->text = "Hej på er, åäö!";
     g->children.push_back(t);
     auto f = ws.make(CueType::Fade);
     f->target = a->id;
     f->cont = Continue::AutoFollow;
-    ws.cues.push_back(f);
+    ws.cues().push_back(f);
     auto live = ws.make(CueType::Ndi);
     live->ndi_source = "STUDIO (Kamera 1)";
     live->ndi_premultiplied = true;
     live->duration = 4;
-    ws.cues.push_back(live);
+    ws.cues().push_back(live);
     CHECK(!ws.outputs[0].has_alpha());
     ws.outputs[0].display = -1;
     ws.outputs[0].ndi = true;
@@ -97,13 +99,18 @@ int main() {
     CHECK(ws.parent_of(t->id) == g);
     CHECK(ws.index_in_list(f->id) == 2);
     CHECK(ws.label(a->id) == "1 · Video");
+    {   // En kopia av en grupp ger även cuerna i den egna nummer
+        const auto d = ws.duplicate(g->id);
+        CHECK(d->children.size() == 1 && std::stoi(d->number) > 3 && std::stoi(d->children[0]->number) == std::stoi(d->number) + 1);
+        ws.remove(d->id);
+    }
 
     std::string err;
     CHECK(ws.save(file, err));
     Workspace back;
     CHECK(back.load(file, err));
-    CHECK(back.cues.size() == 4);
-    CHECK(back.cues[3]->type == CueType::Ndi && back.cues[3]->ndi_source == "STUDIO (Kamera 1)" && back.cues[3]->ndi_premultiplied && back.cues[3]->duration == 4);
+    CHECK(back.cues().size() == 4);
+    CHECK(back.cues()[3]->type == CueType::Ndi && back.cues()[3]->ndi_source == "STUDIO (Kamera 1)" && back.cues()[3]->ndi_premultiplied && back.cues()[3]->duration == 4);
     const Output& o = back.outputs[0];
     CHECK(o.display == -1 && o.ndi && o.ndi_name == "Åska" && o.ndi_straight && frame_rate(o.ndi_rate).n == 60000);
     CHECK(o.key == KeyOut::External && o.decklink == "DeckLink Duo (1)" && o.decklink_mode == "Hi50" && !o.key_straight && o.has_alpha());
@@ -111,23 +118,52 @@ int main() {
     Workspace older;
     CHECK(older.from_json("{\"format\":\"wlcue\",\"version\":1,\"outputs\":[{\"name\":\"A\",\"display\":1}]}", err));
     CHECK(!older.outputs[0].ndi && older.outputs[0].decklink.empty() && !older.outputs[0].has_alpha() && older.outputs[0].display == 1);
-    CHECK(fs::path(back.cues[0]->file) == fs::path(clip));
-    CHECK(back.cues[0]->loops == 0);
-    CHECK(back.cues[0]->pos_x == 12.5);
-    CHECK(back.cues[1]->children.size() == 1);
-    CHECK(back.cues[1]->children[0]->text == "Hej på er, åäö!");
-    CHECK(back.cues[2]->target == a->id);
-    CHECK(back.cues[2]->cont == Continue::AutoFollow);
+    CHECK(fs::path(back.cues()[0]->file) == fs::path(clip));
+    CHECK(back.cues()[0]->loops == 0);
+    CHECK(back.cues()[0]->pos_x == 12.5);
+    CHECK(back.cues()[0]->sound_in == 0.5 && back.cues()[0]->sound_out == 2 && back.cues()[2]->sound_out == 0);
+    CHECK(back.cues()[1]->children.size() == 1);
+    CHECK(back.cues()[1]->children[0]->text == "Hej på er, åäö!");
+    CHECK(back.cues()[2]->target == a->id);
+    CHECK(back.cues()[2]->cont == Continue::AutoFollow);
     // Relativ sökväg i filen
     CHECK(back.to_json().find("\"media/clip.mov\"") != std::string::npos);
     // Nya id krockar inte med lästa
     auto n = back.make(CueType::Memo);
     CHECK(n->id > f->id);
     // Dubblering ger nytt id och nummer
-    auto d = back.duplicate(back.cues[0]->id);
+    auto d = back.duplicate(back.cues()[0]->id);
     CHECK(d && d->id != a->id && d->number == "6");
     CHECK(back.remove(d->id));
-    CHECK(back.cues.size() == 4);
+    CHECK(back.cues().size() == 4);
+    // En lista sparas så att 0.4.0 kan läsa den, flera inte. Gamla grupper spelar allt samtidigt, nya går in i gruppen.
+    {
+        CHECK(older.lists.size() == 1 && older.cues().empty() && !older.settings.crossfade_stops && Settings{}.crossfade_stops);
+        Workspace old;
+        CHECK(old.from_json(R"({"format":"wlcue","version":1,"settings":{"crossfade":true},"cues":[{"id":5,"type":"group","children":[{"id":9,"type":"text"}]}]})", err));
+        CHECK(old.cues()[0]->group_mode == GroupMode::Together && !old.settings.crossfade_stops && old.settings.crossfade);
+        CHECK(old.lists[0]->id > 9 && old.home_of(9) == old.lists[0] && old.inside(9, 5) && !old.inside(5, 9) && old.parent_of(5) == old.lists[0]);
+        CHECK(old.to_json().find("\"version\": 1") != std::string::npos);
+        Workspace w;
+        auto grp = w.make(CueType::Group), fd = w.make(CueType::Fade), wt = w.make(CueType::Wait);
+        CHECK(grp->group_mode == GroupMode::FirstEnter);
+        grp->group_mode = GroupMode::Playlist; grp->playlist_loop = true; grp->playlist_fade = 2.5; grp->playlist_still = 7;
+        fd->fade_advanced = fd->fade_position = true; fd->target_x = 10; fd->target_y = -4; fd->target_scale = 3; fd->post_wait = -3;
+        const auto two = w.add_list("Två");
+        wt->wait_for_target = true; wt->target = two->id;
+        w.cues() = {grp};
+        two->children = {fd, wt};
+        w.current = two->id;
+        Workspace r;
+        CHECK(w.to_json().find("\"version\": 2") != std::string::npos && r.from_json(w.to_json(), err));
+        CHECK(r.lists.size() == 2 && r.lists[1]->name == "Två" && r.lists[1]->id == two->id && r.list() == r.lists[0]);
+        const Cue &p = *r.lists[0]->children[0], &q = *r.lists[1]->children[0], &z = *r.lists[1]->children[1];
+        CHECK(p.group_mode == GroupMode::Playlist && p.playlist_loop && p.playlist_fade == 2.5 && p.playlist_still == 7);
+        CHECK(q.fade_advanced && q.fade_position && !q.fade_scale && q.target_x == 10 && q.target_y == -4 && q.target_scale == 3 && q.post_wait == -3);
+        CHECK(z.wait_for_target && z.target == two->id && r.label(two->id) == "List: Två" && uses_target(z));
+        CHECK(w.from_json(w.to_json(), err) && w.list()->id == two->id);      // ångra byter inte lista
+        CHECK(w.next_id == r.next_id);
+    }
     // Triggers, lager och övergångar sparas
     auto k = ws.make(CueType::Video);
     k->join = Join::Below; k->crossfade_time = 2.5; k->layer = 7;
@@ -137,11 +173,11 @@ int main() {
     k->second = SecondTrigger::Stop; k->second_on_release = true;
     k->stop_others = Others::List; k->stop_others_time = 3;
     k->duck = true; k->duck_db = -20; k->duck_time = 0.25;
-    ws.cues.push_back(k);
+    ws.cues().push_back(k);
     ws.settings.crossfade_time = 1.75;
     Workspace again;
     CHECK(again.from_json(ws.to_json(), err));
-    const Cue& r = *again.cues.back();
+    const Cue& r = *again.cues().back();
     CHECK(r.join == Join::Below && r.crossfade_time == 2.5 && r.layer == 7 && r.hotkey == "Ctrl+Å");
     CHECK(r.midi.on && r.midi.type == MidiType::Control && r.midi.channel == 3 && r.midi.number == 20 && r.midi.value == 100);
     CHECK(r.clock_on && r.clock_time == 70200 && r.clock_days == 0x1F && r.second == SecondTrigger::Stop && r.second_on_release);
@@ -219,7 +255,7 @@ int main() {
     v.outputs[2].regions[1].brightness = 0.5;
     auto on = v.make(CueType::Image);
     on->output = 2;
-    v.cues.push_back(on);
+    v.cues().push_back(on);
     Workspace w;
     v.outputs[1].delay_ms = 40;
     CHECK(w.from_json(v.to_json(), err) && w.outputs[1].delay_ms == 40 && w.outputs[0].delay_ms == 0);
@@ -227,7 +263,7 @@ int main() {
     const Region& k1 = w.outputs[2].regions[1];
     CHECK(k1.x == 1720 && k1.w == 1280 && k1.corner[2][0] == 0.9 && k1.blend[0] == 200 && k1.brightness == 0.5 && k1.gamma == 2.2);
     remove_output(w, 0);
-    CHECK(w.outputs.size() == 2 && w.outputs[1].regions.size() == 1 && w.outputs[1].regions[0].output == 0 && w.cues[0]->output == 1);
+    CHECK(w.outputs.size() == 2 && w.outputs[1].regions.size() == 1 && w.outputs[1].regions[0].output == 0 && w.cues()[0]->output == 1);
 
     // Skadad fil
     Workspace bad;

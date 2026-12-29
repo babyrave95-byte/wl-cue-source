@@ -30,14 +30,29 @@ Programmet är inte signerat, så Windows kan visa en blå varningsruta första 
 
 - **Cuelistan:** dra in mediefiler så blir de cuer. Den bärnstensgula raden är *standby*: nästa cue som GO startar.
 - **GO** (mellanslag) startar standby-cuen och flyttar fram. **Stoppa allt** (Esc) tonar ut allt; tryck igen för att stoppa direkt.
-- **Snabbknappar** under GO gör en tom cue efter den valda. Fyll i filen under **Media**.
+- **Flera cuelistor:** flikarna ovanför listan. **+** gör en ny, dubbelklick byter namn, högerklick ger fler val. Varje lista har sin egen standby,
+  och det som spelar fortsätter när du byter flik (Ctrl+Vänster / Ctrl+Höger). En grön prick visar att något i listan spelar.
+- **Snabbknappar** under GO gör en tom cue efter den valda. Dra en knapp till listan för att välja plats. Fyll i filen under **Media**.
+- **Flytta och markera:** dra cuer mellan raderna, mitt på en grupp för att lägga dem i den, eller till en annan flik.
+  Skift-klick markerar en rad cuer och Ctrl-klick (Cmd på Mac) en i taget. Det du ändrar i inspektören ändras på alla markerade.
+- **Högerklick** på en cue: byt ut filen, välj en av nio färger, flytta till en annan lista med mera.
+- **Byt namn:** dubbelklicka på namnet i listan. Enter sparar, Esc ångrar.
+- **Listans storlek:** de fyra A:na till höger om flikarna, eller Window > Cue list size. Valet sparas på datorn, inte i visningen.
+- **Klippet:** fliken **Clip** på video- och ljudcuer visar ljudets vågform. Dra eller scrolla för att spola. För film visas bilden på platsen.
+  Spelar cuen hoppar den dit när du släpper. **Play from here** startar cuen från den vita linjen.
+  Handtagen nere är start och slut. De bärnstensgula prickarna uppe är ljudets toning in och ut. Bilden i en film har en egen intoning under **Picture**.
+- **Active cues:** dra i stapeln för att spola. Finns det flera cuelistor står det vilken lista cuen spelas från. Klicka på namnet för att visa listan.
 - **Cue-typer:** Video, Ljud, Bild, Text, Fade, Stopp, Grupp, Vänta, Anteckning och NDI in.
 - **Övergång:** skjuter du av nästa cue tonar den över från det som redan spelar i samma lager. Se nedan.
 - **Triggers:** en cue kan också starta av en tangent, MIDI eller ett klockslag. Se nedan.
 - **Väntetider:** *pre-wait* fördröjer starten. *Auto-continue* startar nästa cue (efter post-wait) när den här startar.
-  *Auto-follow* startar nästa cue när den här är klar.
-- **Grupper** startar allt inuti samtidigt. Dra en cue till en grupp med Skift nedtryckt för att lägga den i gruppen.
-- **Fade** ändrar nivå och/eller opacitet på en annan cue (och allt i en grupp), och kan stoppa den när den är klar.
+  *Auto-follow* startar nästa cue när den här är klar. Med minus i post-wait, till exempel -3, startar den 3 sekunder innan den här är slut.
+  Kolumnerna Pre och Post syns bara när någon cue i listan använder dem.
+- **Grupper** har fem lägen (fliken **Group**): starta första cuen och öppna gruppen (förvalt), starta första cuen och gå förbi, allt samtidigt,
+  spellista (med egen övergångstid, och loop om man vill) eller en slumpvald cue.
+- **Fade** ändrar nivå och/eller opacitet på en cue, en grupp eller en hel lista, och kan stoppa den när den är klar.
+  **Advanced** tonar även skala, position, rotation och panorering.
+- **Stopp** och **Vänta** kan också gälla en grupp eller en lista. Vänta räknar en tid, eller väntar tills målet har spelat klart.
 - **Utgångar:** en eller flera skärmar (Window > Outputs). Varje bild-cue väljer utgång, lager, opacitet, passning, skala, position och rotation.
   Utgångarna visas på skärmarna först när **Live on screens** är på (Ctrl+L); annars bara som förhandsvisning.
 - **Virtuell utgång:** en stor bild som sprids över flera skärmar. Se nedan.
@@ -62,6 +77,9 @@ I en ny visning tonar nästa cue över från den som spelar, på 1 sekund. Tiden
 - **Ljud-cuer** ersätter andra ljud-cuer. En bild stoppar alltså inte musiken, och musik stoppar inte en bild. Ljudet i en film följer filmen.
 - Per cue, under **Basics > When it starts**: tona över, spela **ovanpå** eller **under** det som redan spelar i lagret, och en egen tid.
   Ljudeffekter ovanpå musik ska ha *Play together*, annars tonar musiken ut.
+- **Crossfade to the next cue** (menyn Show, eller Window > Settings) stoppar även allt annat i samma cuelista, i alla lager och även ljud.
+  Andra listor fortsätter. Cuer som är satta till att spela ovanpå, under eller tillsammans låter de andra vara. Bocken
+  *Also fade out everything else in the same cue list* är avslagen i visningar från äldre versioner.
 - Cuer i samma grupp, och cuer som startas av auto-continue utan väntetid, spelar tillsammans. Har de en väntetid emellan (ett bildspel) tonar de över.
 - Tar en film slut mitt i övergången står dess sista bild kvar tills övergången är klar.
 - Visningar som är sparade i en äldre version har övergången avslagen tills du slår på den, så att de går som förut.
@@ -110,7 +128,8 @@ Kräver ett Blackmagic DeckLink- eller UltraStudio-kort och Blackmagics *Desktop
 
 1. Window > Outputs: välj kortet under *DeckLink* och videoformatet under *Format*.
 2. Välj *Key*: **External** skickar fill och key på två kontakter, **Internal** lägger bilden över kortets insignal, **Off** skickar bara bilden.
-3. Slå på **Live** (Ctrl+L). Statusraden under utgången säger om kortet spelar, eller varför inte.
+3. Kortet börjar skicka en tom bild direkt, även när **Live** är av: genomskinlig med key/fill, annars bakgrundsfärgen. Så hoppar signalen aldrig till.
+   Slå på **Live** (Ctrl+L) för att skicka cuerna. Statusraden under utgången säger om kortet spelar, eller varför inte.
 
 - Behövs ingen skärm för utgången, välj *No screen*. Då ritas bilden i kortets takt.
 - Kort med flera kontakter (t.ex. Duo 2 och Quad 2) behöver en profil med två kontakter per enhet för key/fill. Den väljs i Desktop Video Setup.
@@ -142,12 +161,14 @@ WL Cue svarar på samma frågor som QLab 5, så WL Timer (0.2.0 eller senare) be
 WL Cue har en egen modul för [Bitfocus Companion](https://bitfocus.io/companion) (4.0 eller senare): GO, standby, stopp, paus, tid kvar,
 ljudnivå, utgångar och en knapp för varje cue. Knapparna visar vad som spelar.
 
-1. Öppna Companion på datorn där Companion körs. Gå till **Modules › Import module package** och välj `widelane-wlcue-1.0.0.tgz`. Packa inte upp den.
+1. Öppna Companion på datorn där Companion körs. Gå till **Modules › Import module package** och välj `widelane-wlcue-1.1.0.tgz`. Packa inte upp den.
 2. Körs Companion på en annan dator: öppna **Window > Settings** i WL Cue och välj **The whole network** under *Bitfocus Companion*. Från början får bara samma dator styra.
 3. Lägg till **Widelane: WL Cue** under **Connections** och skriv in adressen och porten som WL Cue visar (porten är 4873).
 4. Dra ut knappar från **Buttons › Presets › WL Cue**.
 
 - Länken har inget lösenord. Välj *The whole network* bara på ett nätverk du litar på.
+- Flera cuelistor (WL Cue 0.5.1 och modul 1.1.0 eller senare): varje lista har egna knappar för att visa den, GO, paus, tid kvar och stopp. GO i en lista
+  byter inte vilken lista som visas. Finns samma nummer i två listor skrivs listans namn först, till exempel `Walk-in/3`.
 - Cue-knapparna följer cuens **nummer**. Numrerar du om cuerna startar knappen den cue som nu har numret.
 - Inställningen hör till datorn och ändras inte när du öppnar en annan arbetsfil.
 
@@ -171,6 +192,8 @@ På Mac är det Cmd i stället för Ctrl, och Option i stället för Alt. Samma 
 | Ctrl+Upp / Ctrl+Ned | Flytta vald cue |
 | Ctrl+1 … Ctrl+9 | Ny Video, Ljud, Bild, Text, Fade, Stopp, Grupp, Vänta, Anteckning |
 | Ctrl+0 | Ny NDI-cue |
+| Ctrl+Vänster / Ctrl+Höger | Föregående / nästa cuelista |
+| Skift+klick / Ctrl+klick / Ctrl+A | Markera flera / en till / alla |
 | Ctrl+D / Ctrl+G / Del | Duplicera / lägg i grupp / ta bort |
 | Ctrl+L | Utgångar live på skärmarna |
 | Ctrl+Shift+P | Prestandarutan |
@@ -201,6 +224,7 @@ nedräkningen, och med `WLTIMER_SRC=<wl-timer>/src/main` även mot WL Timers ege
 
 `python3 tests/mapping_test.py "WL Cue" <tom mapp>` fotograferar en virtuell utgång.
 `python3 tests/crossfade_test.py "WL Cue" <tom mapp>` fotograferar en övergång mitt i och kontrollerar färgerna.
+`--selftest <visning> --seconds <s> --script <fil>` styr mus och tangenter från en fil, för att prova gränssnittet (se `App::Step` i `src/app.h`).
 
 Companion-modulen ligger i `companion-module/`: `npm install`, `npm test`, `npm run package`.
 `WLCUE_APP=<programmet> node --test test/app.test.js` startar WL Cue och styr det med modulens egen kod.
