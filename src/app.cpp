@@ -6,6 +6,9 @@
 #include "ui/dialogs.h"
 #include "ui/logo.h"
 #include "ui/theme.h"
+#if defined(__APPLE__)
+#include "platform/mac.h"
+#endif
 #include "ui/ui.h"
 #include "imgui.h"
 #include "imgui_impl_sdl2.h"
@@ -54,6 +57,9 @@ bool App::init(int argc, char** argv) {
     av_log_set_level(AV_LOG_ERROR);
 #if defined(_WIN32)
     SDL_SetHint("SDL_WINDOWS_DPI_SCALING", "1");
+#elif defined(__APPLE__)
+    SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1");
+    mac::stay_awake();
 #endif
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0"); // helskärmsutgångar ska inte minimeras när man klickar i kontrollfönstret
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
@@ -97,8 +103,15 @@ bool App::init(int argc, char** argv) {
 
     float ddpi = 96.0f;
     if (SDL_GetDisplayDPI(0, &ddpi, nullptr, nullptr) == 0 && ddpi > 0) ui_scale = std::clamp(ddpi / 96.0f, 1.0f, 3.0f);
+    float density = 1.0f;
 #if defined(__APPLE__)
+    // macOS räknar i punkter: storlekarna är desamma på alla skärmar, men text och logga ritas i skärmens riktiga upplösning.
     ui_scale = 1.0f;
+    int points = 0, pixels = 0;
+    SDL_GetWindowSize(window, &points, nullptr);
+    SDL_GL_GetDrawableSize(window, &pixels, nullptr);
+    if (points > 0 && pixels > points) density = float(pixels) / float(points);
+    ui::logo_density = density;
 #endif
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -106,7 +119,7 @@ bool App::init(int argc, char** argv) {
     // Ingen tangentbordsnavigering: mellanslag ska bara betyda GO, aldrig "tryck på knappen som har fokus".
     io.IniFilename = nullptr; // fönsterlayouten är fast
     ui::apply_theme(ui_scale);
-    ui::load_fonts(ui_scale);
+    ui::load_fonts(ui_scale, density);
     ImGui_ImplSDL2_InitForOpenGL(window, ctx);
     ImGui_ImplOpenGL3_Init("#version 150");
 

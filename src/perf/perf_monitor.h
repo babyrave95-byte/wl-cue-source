@@ -17,8 +17,8 @@ struct Snapshot {
     double disk_read_mb = 0;                 // MB/s, programmets läsningar
     double media_read_mb = 0;                // MB/s, mediefilerna
     double upload_mb = 0;                    // MB/s till grafikkortet
-    double gpu_util = -1;                    // % (Windows), -1 = okänt
-    double gpu_util_self = -1;               // % för WL Cue
+    double gpu_util = -1;                    // % (Windows och Mac), -1 = okänt
+    double gpu_util_self = -1;               // % för WL Cue (Windows), -1 = okänt
     double vram_used_mb = -1, vram_budget_mb = -1;
     double ram_mb = 0;                       // programmets arbetsminne
     double ram_system_pct = 0;

@@ -5,6 +5,7 @@
 #include "media/probe.h"
 #include "render/gl_api.h"
 #include "ui/dialogs.h"
+#include "ui/keys.h"
 #include "ui/logo.h"
 #include "ui/mapping_window.h"
 #include "show/mapping.h"
@@ -256,7 +257,7 @@ void draw_quick_row(App& app) {
         };
         centred(font_big, 24 * app.ui_scale, type_icon(n.t), 20);
         centred(ImGui::GetFont(), 12 * app.ui_scale, n.t == CueType::Ndi ? "NDI" : n.name, 42);
-        tooltip((std::string("New empty cue: ") + n.name + " (" + n.key + ")").c_str());
+        tooltip((std::string("New empty cue: ") + n.name + " (" + keys(n.key) + ")").c_str());
     }
     ImGui::EndChild();
 }
@@ -296,8 +297,8 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
         if (ImGui::MenuItem("Stop this cue", "S", false, running)) eng.stop_cue(c->id);
         if (ImGui::MenuItem("Set as standby")) eng.set_playhead(c->id);
         ImGui::Separator();
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D")) app.duplicate_selected();
-        if (ImGui::MenuItem("Put in a group", "Ctrl+G")) app.group_selected();
+        if (ImGui::MenuItem("Duplicate", keys("Ctrl+D"))) app.duplicate_selected();
+        if (ImGui::MenuItem("Put in a group", keys("Ctrl+G"))) app.group_selected();
         if (ImGui::MenuItem(c->armed ? "Disarm" : "Arm")) { app.checkpoint(); c->armed = !c->armed; }
         if (ImGui::MenuItem("Delete", "Del")) app.delete_selected();
         ImGui::EndPopup();
@@ -336,7 +337,7 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
     if (no_source && ImGui::IsItemHovered()) ImGui::SetTooltip("No NDI source chosen");
     if (no_target && ImGui::IsItemHovered()) ImGui::SetTooltip("No target cue");
     if (show::has_triggers(*c)) {
-        std::string t = c->hotkey;
+        std::string t = key_label(c->hotkey);
         if (c->midi.on) t += (t.empty() ? "" : "  ") + show::midi_text(c->midi);
         if (c->clock_on) t += (t.empty() ? "" : "  ") + show::clock_text(c->clock_time);
         ImGui::SameLine(0, 12 * app.ui_scale);
@@ -501,7 +502,7 @@ void draw_previews(App& app, ImVec2 size) {
     bool live = app.outputs.live();
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 140 * app.ui_scale);
     if (ImGui::Checkbox("Live on screens", &live)) app.outputs.set_live(live);
-    tooltip("Open the output windows on their screens (Ctrl+L). Off = preview only.");
+    tooltip(keys("Open the output windows on their screens (Ctrl+L). Off = preview only."));
     ImGui::Separator();
     const float w = ImGui::GetContentRegionAvail().x;
     for (size_t o = 0; o < app.ws.outputs.size(); ++o) {
@@ -601,11 +602,11 @@ void draw_triggers(App& app, EditScope& e, const CuePtr& cp) {
     ImGui::TextColored(color::accent, "Start this cue with");
     label_column("Key");
     const bool key = mine && app.learn == App::Learn::Key;
-    if (ImGui::Button(key ? "Press a key…###key" : ((c.hotkey.empty() ? "Set key…" : c.hotkey) + "###key").c_str(), ImVec2(150 * s, 0))) {
+    if (ImGui::Button(key ? "Press a key…###key" : ((c.hotkey.empty() ? "Set key…" : key_label(c.hotkey)) + "###key").c_str(), ImVec2(150 * s, 0))) {
         app.learn = key ? App::Learn::None : App::Learn::Key;
         app.learn_cue = c.id;
     }
-    tooltip("Click and press the key, alone or with Ctrl, Alt or Shift. Esc cancels.\nIt works while WL Cue is the active program.");
+    tooltip(keys("Click and press the key, alone or with Ctrl, Alt or Shift. Esc cancels.\nIt works while WL Cue is the active program."));
     if (!c.hotkey.empty()) {
         ImGui::SameLine();
         if (ImGui::Button("Clear")) { app.checkpoint(); c.hotkey.clear(); }
@@ -1003,7 +1004,7 @@ void draw_inspector(App& app, ImVec2 size) {
 
 void sink_status(App& app, size_t o, render::Outputs::Kind k) {
     if (const auto* s = app.outputs.sink(o, k)) ImGui::TextColored(s->running() ? color::running : color::danger, "%s", s->status().c_str());
-    else ImGui::TextDisabled("Starts when the outputs are live (Ctrl+L)");
+    else ImGui::TextDisabled("%s", keys("Starts when the outputs are live (Ctrl+L)"));
 }
 
 void alpha_combo(EditScope& e, const char* id, bool& straight) {
@@ -1489,9 +1490,9 @@ void draw_about(App& app) {
         ImGui::BulletText("E, D, W  Edit pre-wait, duration, post-wait");
         ImGui::BulletText("C  Change how the cue continues");
         ImGui::BulletText("Up / Down  Move standby");
-        ImGui::BulletText("Ctrl+Up / Ctrl+Down  Move the selected cue");
-        ImGui::BulletText("Ctrl+L  Outputs live on screens");
-        ImGui::BulletText("Ctrl+Shift+P  Performance panel");
+        ImGui::BulletText("%s", keys("Ctrl+Up / Ctrl+Down  Move the selected cue"));
+        ImGui::BulletText("%s", keys("Ctrl+L  Outputs live on screens"));
+        ImGui::BulletText("%s", keys("Ctrl+Shift+P  Performance panel"));
     }
     ImGui::End();
 }
@@ -1564,7 +1565,8 @@ void draw_perf(App& app, ImVec2 corner) {
             std::snprintf(buf, sizeof buf, "system %.0f %%  (%d threads)", s.cpu_system, s.cpu_cores);
             perf_row("", buf, float(s.cpu_system / 100.0));
             if (s.gpu_util >= 0) {
-                std::snprintf(buf, sizeof buf, "3D %.0f %%  (WL Cue %.0f %%)", s.gpu_util, std::max(0.0, s.gpu_util_self));
+                if (s.gpu_util_self >= 0) std::snprintf(buf, sizeof buf, "3D %.0f %%  (WL Cue %.0f %%)", s.gpu_util, s.gpu_util_self);
+                else std::snprintf(buf, sizeof buf, "%.0f %%  (all programs)", s.gpu_util);
                 perf_row("GPU", buf, float(s.gpu_util / 100.0));
             } else {
                 perf_row("GPU", "load: not available here");
@@ -1632,7 +1634,7 @@ void draw_status_bar(App& app, float h) {
     if (warn) ImGui::PushStyleColor(ImGuiCol_Text, color::standby);
     if (ImGui::Button(label, ImVec2(bw, 0))) app.perf_open = !app.perf_open;
     if (warn) ImGui::PopStyleColor();
-    tooltip("Performance (Ctrl+Shift+P)");
+    tooltip(keys("Performance (Ctrl+Shift+P)"));
     ImGui::EndChild();
 }
 
@@ -1653,25 +1655,25 @@ void request_discard(App& app, App::AfterDiscard what) {
 void draw_menu(App& app) {
     if (!ImGui::BeginMenuBar()) return;
     if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("New", "Ctrl+N")) request_discard(app, App::AfterDiscard::New);
-        if (ImGui::MenuItem("Open…", "Ctrl+O")) request_discard(app, App::AfterDiscard::Open);
-        if (ImGui::MenuItem("Save", "Ctrl+S")) app.save_workspace(false);
-        if (ImGui::MenuItem("Save as…", "Ctrl+Shift+S")) app.save_workspace(true);
+        if (ImGui::MenuItem("New", keys("Ctrl+N"))) request_discard(app, App::AfterDiscard::New);
+        if (ImGui::MenuItem("Open…", keys("Ctrl+O"))) request_discard(app, App::AfterDiscard::Open);
+        if (ImGui::MenuItem("Save", keys("Ctrl+S"))) app.save_workspace(false);
+        if (ImGui::MenuItem("Save as…", keys("Ctrl+Shift+S"))) app.save_workspace(true);
         ImGui::Separator();
-        if (ImGui::MenuItem("Add media files…", "Ctrl+I")) app.add_files(open_files("Add media", FileFilter::Media, true));
+        if (ImGui::MenuItem("Add media files…", keys("Ctrl+I"))) app.add_files(open_files("Add media", FileFilter::Media, true));
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) app.quit_requested = true;
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
-        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, !app.undo.empty())) app.do_undo();
-        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, !app.redo.empty())) app.do_redo();
+        if (ImGui::MenuItem("Undo", keys("Ctrl+Z"), false, !app.undo.empty())) app.do_undo();
+        if (ImGui::MenuItem("Redo", keys("Ctrl+Y"), false, !app.redo.empty())) app.do_redo();
         ImGui::Separator();
         const bool sel = app.ws.find(app.selected) != nullptr;
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, sel)) app.duplicate_selected();
-        if (ImGui::MenuItem("Put in a group", "Ctrl+G", false, sel)) app.group_selected();
-        if (ImGui::MenuItem("Move up", "Ctrl+Up", false, sel)) app.move_selected(-1);
-        if (ImGui::MenuItem("Move down", "Ctrl+Down", false, sel)) app.move_selected(1);
+        if (ImGui::MenuItem("Duplicate", keys("Ctrl+D"), false, sel)) app.duplicate_selected();
+        if (ImGui::MenuItem("Put in a group", keys("Ctrl+G"), false, sel)) app.group_selected();
+        if (ImGui::MenuItem("Move up", keys("Ctrl+Up"), false, sel)) app.move_selected(-1);
+        if (ImGui::MenuItem("Move down", keys("Ctrl+Down"), false, sel)) app.move_selected(1);
         if (ImGui::MenuItem("Delete", "Del", false, sel)) app.delete_selected();
         ImGui::Separator();
         if (ImGui::MenuItem("Renumber all cues")) {
@@ -1683,7 +1685,7 @@ void draw_menu(App& app) {
     }
     if (ImGui::BeginMenu("Cue")) {
         for (const auto& it : NEW_CUES)
-            if (ImGui::MenuItem((std::string(type_icon(it.t)) + "  " + it.name).c_str(), it.key)) app.add_cue(it.t);
+            if (ImGui::MenuItem((std::string(type_icon(it.t)) + "  " + it.name).c_str(), keys(it.key))) app.add_cue(it.t);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Show")) {
@@ -1700,7 +1702,7 @@ void draw_menu(App& app) {
         if (ImGui::MenuItem("Crossfade to the next cue", nullptr, app.ws.settings.crossfade)) { app.checkpoint(); app.ws.settings.crossfade = !app.ws.settings.crossfade; }
         ImGui::Separator();
         bool live = app.outputs.live();
-        if (ImGui::MenuItem("Outputs live on screens", "Ctrl+L", &live)) app.outputs.set_live(live);
+        if (ImGui::MenuItem("Outputs live on screens", keys("Ctrl+L"), &live)) app.outputs.set_live(live);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Window")) {
@@ -1708,7 +1710,7 @@ void draw_menu(App& app) {
         ImGui::MenuItem("Mapping…", nullptr, &app.mapping_window);
         ImGui::MenuItem("Settings…", nullptr, &app.settings_window);
         if (ImGui::MenuItem("Conversions…", nullptr, app.convert_window, !app.converter.items().empty())) app.convert_window = true;
-        ImGui::MenuItem("Performance", "Ctrl+Shift+P", &app.perf_open);
+        ImGui::MenuItem("Performance", keys("Ctrl+Shift+P"), &app.perf_open);
         ImGui::Separator();
         ImGui::MenuItem("About WL Cue", nullptr, &app.about_window);
         ImGui::EndMenu();
@@ -1748,6 +1750,9 @@ void handle_keys(App& app) {
     if (!ctrl && ImGui::IsKeyPressed(ImGuiKey_DownArrow)) { app.engine->move_playhead(1); app.selected = app.engine->playhead; }
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_UpArrow)) app.move_selected(-1);
     if (ctrl && ImGui::IsKeyPressed(ImGuiKey_DownArrow)) app.move_selected(1);
+#if defined(__APPLE__)
+    if (ctrl && pressed(ImGuiKey_Backspace)) app.delete_selected();   // Mac-tangentbord saknar ofta Delete
+#endif
     if (pressed(ImGuiKey_Delete) || (!ctrl && pressed(ImGuiKey_Backspace) && io.KeyAlt)) app.delete_selected();
     if (ctrl) {
         if (pressed(ImGuiKey_S)) app.save_workspace(shift);

@@ -70,7 +70,7 @@ void apply_theme(float scale) {
     s.ScaleAllSizes(scale);
 }
 
-void load_fonts(float scale) {
+void load_fonts(float scale, float density) {
     ImGuiIO& io = ImGui::GetIO();
     io.Fonts->Clear();
     // Latin med åäö och några tecken till (pilar, punkter).
@@ -79,13 +79,17 @@ void load_fonts(float scale) {
     static const ImWchar symbol_ranges[] = {0x2190, 0x21FF, 0x221E, 0x221E, 0x25A0, 0x25FF, 0x2600, 0x26FF, 0x2700, 0x27BF, 0};
     auto merge_symbols = [&](float size) {
         for (const char* f : {"C:\\Windows\\Fonts\\seguisym.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                              "/System/Library/Fonts/Apple Symbols.ttf"}) {
+                              "/System/Library/Fonts/Apple Symbols.ttf", "/System/Library/Fonts/ZapfDingbats.ttf"}) {
             std::error_code ec;
             if (!std::filesystem::exists(f, ec)) continue;
             ImFontConfig m;
             m.MergeMode = true;
             m.OversampleH = 2;
+            m.RasterizerDensity = density;
             io.Fonts->AddFontFromFileTTF(f, size, &m, symbol_ranges);
+#if defined(__APPLE__)
+            continue;                    // pennan (Memo) finns bara i Zapf Dingbats
+#endif
             return;
         }
     };
@@ -94,6 +98,7 @@ void load_fonts(float scale) {
     if (!path.empty()) {
         ImFontConfig cfg;
         cfg.OversampleH = 2;
+        cfg.RasterizerDensity = density;
         base = io.Fonts->AddFontFromFileTTF(path.c_str(), 15.0f * scale, &cfg, ranges);
         if (base) merge_symbols(15.0f * scale);
         font_big = io.Fonts->AddFontFromFileTTF(path.c_str(), 30.0f * scale, &cfg, ranges);
@@ -111,7 +116,9 @@ void load_fonts(float scale) {
         std::error_code ec;
         if (std::filesystem::exists(m, ec)) { mono = m; break; }
     }
-    font_mono = mono.empty() ? base : io.Fonts->AddFontFromFileTTF(mono.c_str(), 14.0f * scale, nullptr, ranges);
+    ImFontConfig mono_cfg;
+    mono_cfg.RasterizerDensity = density;
+    font_mono = mono.empty() ? base : io.Fonts->AddFontFromFileTTF(mono.c_str(), 14.0f * scale, &mono_cfg, ranges);
     if (!font_mono) font_mono = base;
     io.FontDefault = base;
 }

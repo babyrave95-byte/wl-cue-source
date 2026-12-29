@@ -50,6 +50,19 @@ inline void init_sockets() {}
 #endif
 
 inline Socket open_listener(Access access, int port) {
+#if defined(__APPLE__)
+    // macOS låter två program ha samma port, om det ena lyssnar på alla adresser och det andra bara på den egna datorn.
+    // QLab använder samma port som nedräkningen: svarar någon redan där ska porten räknas som upptagen.
+    if (const Socket probe = ::socket(AF_INET, SOCK_STREAM, 0); probe != NONE) {
+        sockaddr_in there{};
+        there.sin_family = AF_INET;
+        there.sin_port = htons(uint16_t(port));
+        there.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        const bool answered = ::connect(probe, reinterpret_cast<sockaddr*>(&there), sizeof there) == 0;
+        close_socket(probe);
+        if (answered) { errno = EADDRINUSE; return NONE; }
+    }
+#endif
     const Socket s = ::socket(AF_INET, SOCK_STREAM, 0);
     if (s == NONE) return NONE;
     const int on = 1;

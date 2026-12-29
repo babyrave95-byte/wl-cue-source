@@ -7,13 +7,25 @@ using DlBool = BOOL;
 using DlString = BSTR;
 using DlCount = unsigned int;
 #define DL_IID(T) __uuidof(T)
-#elif defined(__linux__)
+#elif defined(__linux__) || defined(__APPLE__)
+// Gränssnitten är desamma på Mac och Linux: samma ordning, samma id-nummer. Bara texterna skiljer, på Mac är de CFString.
+// CoreFoundation kan inte tas in här, eftersom SDK:ts Linux-filer har egna definitioner av samma namn.
 #include "linux/DeckLinkAPI.h"
 using DlBool = bool;
 using DlString = const char*;
 using DlCount = uint32_t;
 #define DL_IID(T) IID_##T
 #define WLCUE_DECKLINK 1
+#endif
+#if defined(__APPLE__)
+#include <dlfcn.h>
+extern "C" {
+unsigned char CFStringGetCString(const void* s, char* buffer, long size, uint32_t encoding);
+void CFRelease(const void* p);
+}
+#ifndef WLCUE_DECKLINK_LIBRARY           // testet pekar ut ett låtsat kort
+#define WLCUE_DECKLINK_LIBRARY "/Library/Frameworks/DeckLinkAPI.framework/DeckLinkAPI"
+#endif
 #endif
 #if defined(_WIN32)
 #define WLCUE_DECKLINK 1
@@ -67,6 +79,11 @@ std::string take(DlString s) {
     WideCharToMultiByte(CP_UTF8, 0, s, len, out.data(), int(out.size()), nullptr, nullptr);
     SysFreeString(s);
     return out;
+#elif defined(__APPLE__)
+    char out[1024] = "";
+    CFStringGetCString(s, out, sizeof out, 0x08000100 /* UTF-8 */);
+    CFRelease(s);
+    return out;
 #else
     std::string out = s;
     std::free(const_cast<char*>(s));
@@ -78,6 +95,13 @@ Ptr<IDeckLinkIterator> make_iterator() {
     Ptr<IDeckLinkIterator> it;
 #if defined(_WIN32)
     CoCreateInstance(__uuidof(CDeckLinkIterator), nullptr, CLSCTX_ALL, __uuidof(IDeckLinkIterator), reinterpret_cast<void**>(it.out()));
+#elif defined(__APPLE__)
+    // Följer med Blackmagics Desktop Video. Söks på nytt tills det finns, så att man kan installera det utan att starta om.
+    using Create = IDeckLinkIterator* (*)();
+    static std::atomic<Create> create{nullptr};
+    if (!create)
+        if (void* lib = dlopen(WLCUE_DECKLINK_LIBRARY, RTLD_NOW | RTLD_LOCAL)) create = reinterpret_cast<Create>(dlsym(lib, "CreateDeckLinkIteratorInstance_0004"));
+    if (create) *it.out() = create.load()();
 #else
     *it.out() = CreateDeckLinkIteratorInstance();
 #endif
@@ -371,7 +395,7 @@ const std::vector<DeckLinkDevice>& decklink_devices(bool rescan) {
 
 std::unique_ptr<VideoSink> make_decklink_sink(const DeckLinkSinkConfig& c) { return std::make_unique<DeckLinkSink>(c); }
 
-#else // macOS: inte gjort än
+#else // andra system
 
 namespace {
 class NoSink : public VideoSink {

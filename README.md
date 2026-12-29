@@ -1,6 +1,6 @@
 # WL Cue
 
-Ett cue-baserat program för att spela upp video, ljud, bilder och text under föreställningar och evenemang, på Windows.
+Ett cue-baserat program för att spela upp video, ljud, bilder och text under föreställningar och evenemang, på Windows och Mac.
 Man bygger en cuelista och trycker GO. Programmet spelar samma format som WLC Player, med samma avkodning:
 
 | Format | Läsa |
@@ -16,10 +16,15 @@ Man bygger en cuelista och trycker GO. Programmet spelar samma format som WLC Pl
 ## Ladda ner
 
 Färdiga versioner finns på [utilities.widelane.se](https://utilities.widelane.se). Under **Releases** i det här (privata) projektet finns `WL-Cue-<version>-win-x64.zip`, releasen "latest" som byggs om vid varje ändring.
-Versionen syns i programmet under **About**, i `.exe`-filens egenskaper och i filnamnet. Den ändras på ett ställe: överst i `CMakeLists.txt` (och i `website/info.json`, annars stannar bygget).
-Packa upp hela mappen och starta `WL Cue.exe`. Det behöver filerna bredvid sig.
+Versionen syns i programmet under **About**, i filens egenskaper och i filnamnet. Den ändras på ett ställe: överst i `CMakeLists.txt` (och i `website/info.json`, annars stannar bygget).
+
+**Windows:** Packa upp hela mappen och starta `WL Cue.exe`. Det behöver filerna bredvid sig.
 Kräver 64-bitars Windows 10 eller senare, en processor med AVX2 och en grafikdrivrutin med OpenGL 3.2.
 Programmet är inte signerat, så Windows kan visa en blå varningsruta första gången: välj **Mer information** och sedan **Kör ändå**.
+
+**Mac:** Kräver Apple Silicon (M1 eller senare) och macOS 15 eller senare. Paketet `WL-Cue-<version>-mac-arm64.dmg` byggs på en Mac med `scripts/package_mac.py`.
+Öppna filen och dra WL Cue till Applications. Programmet är inte signerat, så macOS stoppar det första gången:
+öppna **Systeminställningar > Integritet och säkerhet** och välj **Öppna ändå**.
 
 ## Så fungerar det
 
@@ -82,7 +87,7 @@ En virtuell utgång är en egen bildyta, till exempel 3840x1080, som delas upp i
 Fliken **Triggers** på varje cue. Det som startar cuen syns i cuelistan, och standby flyttas inte.
 
 - **Key:** en tangent, ensam eller med Ctrl, Alt eller Skift. Gäller när WL Cue är det aktiva programmet. En bokstav som redan är ett kortkommando startar cuen i stället.
-- **MIDI** (Windows): en not, en kontroll eller ett programbyte. Tryck **Learn** och sedan på knappen. MIDI-enheterna öppnas bara när någon cue använder MIDI.
+- **MIDI** (Windows och Mac): en not, en kontroll eller ett programbyte. Tryck **Learn** och sedan på knappen. MIDI-enheterna öppnas bara när någon cue använder MIDI.
 - **Time of day:** klockslag och veckodagar. WL Cue måste vara igång med visningen öppen. Har datorn sovit startas inget i efterhand.
 - **If it is already playing:** spela en gång till, gör inget, tona ut, stoppa direkt eller börja om. Kan också gälla när tangenten släpps.
 - **When this cue starts:** stoppa andra cuer, eller sänk ljudet i dem så länge cuen spelar.
@@ -92,6 +97,7 @@ Tidskod (LTC och MTC) finns inte.
 ## NDI
 
 Kräver NDI Runtime eller NDI Tools på datorn (gratis från [ndi.video](https://ndi.video)). Det följer inte med WL Cue.
+På Mac letar WL Cue efter runtimen i `/usr/local/lib`, i NDI SDK och i programmen från NDI Tools.
 
 - **Skicka:** Window > Outputs, kryssa i *NDI: Send* och välj namn och bildfrekvens. Ljudmixen följer med om *Send the audio mix* är på.
   Med *Transparent (alpha)* skickas bilden med alfakanal.
@@ -147,6 +153,8 @@ ljudnivå, utgångar och en knapp för varje cue. Knapparna visar vad som spelar
 
 ## Kortkommandon
 
+På Mac är det Cmd i stället för Ctrl, och Option i stället för Alt. Samma arbetsfil fungerar på båda.
+
 | Tangent | Gör |
 |---|---|
 | Mellanslag | GO |
@@ -170,6 +178,8 @@ ljudnivå, utgångar och en knapp för varje cue. Knapparna visar vad som spelar
 ## Bygga själv
 
 Windows byggs av `.github/workflows/windows.yml` (MSYS2 CLANG64) och paketeras med `scripts/package_windows.py`.
+Mac byggs lokalt med Homebrew (`brew install cmake ffmpeg sdl2-compat`) och kommandona för Linux nedan. `python3 scripts/package_mac.py` gör en fristående
+`build-release/paket/WL-Cue-<version>-mac-arm64.dmg` med alla bibliotek. Den uppgraderar inget i Homebrew.
 Codec-koden hämtas från `widelane-codec-source` vid bygget, låst till en viss version (`WLCUE_CODEC_TAG` i `CMakeLists.txt`).
 
 På Linux (för utveckling):
@@ -182,7 +192,7 @@ cmake --build build
 
 Självtest utan användare: `"WL Cue" --selftest show.wlcue --seconds 20 --shot bild.ppm`. Det trycker GO var tredje sekund,
 skriver mätvärden varje sekund och avslutar med kod 0 om allt spelade utan fel.
-`ctest --test-dir build` kör även DeckLink-koden mot ett låtsat kort (Linux) och NDI mot den riktiga runtimen om den finns
+`ctest --test-dir build` kör även DeckLink-koden mot ett låtsat kort (Linux och Mac), MIDI genom en virtuell enhet (Mac) och NDI mot den riktiga runtimen om den finns
 (`NDI_RUNTIME_DIR_V6` pekar ut mappen).
 `tests/make_selftest.py <mapp> <ut.wlcue>` gör en sådan arbetsfil av en mapp med testfiler.
 

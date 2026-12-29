@@ -16,8 +16,13 @@
 #include <map>
 #include <string>
 #elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
+#include <libproc.h>
 #include <mach/mach.h>
 #include <sys/resource.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
 #else
 #include <unistd.h>
 #endif
@@ -75,6 +80,31 @@ struct Monitor::Impl {
         if (adapter) adapter->Release();
 #endif
     }
+
+#if defined(__APPLE__)
+    // Grafikens belastning, för hela datorn: samma siffror som Aktivitetskontroll. macOS säger inte hur mycket som är WL Cues.
+    static void gpu(Snapshot& s, double ram_mb) {
+        io_iterator_t it = 0;
+        if (IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) != KERN_SUCCESS) return;
+        double top = -1, used = -1;
+        for (io_object_t o; (o = IOIteratorNext(it)); IOObjectRelease(o)) {
+            CFTypeRef d = IORegistryEntryCreateCFProperty(o, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, 0);
+            if (!d) continue;
+            auto number = [&](CFStringRef key) {
+                double v = -1;
+                CFTypeRef x = CFGetTypeID(d) == CFDictionaryGetTypeID() ? CFDictionaryGetValue(CFDictionaryRef(d), key) : nullptr;
+                if (x && CFGetTypeID(x) == CFNumberGetTypeID()) CFNumberGetValue(CFNumberRef(x), kCFNumberDoubleType, &v);
+                return v;
+            };
+            top = std::max(top, number(CFSTR("Device Utilization %")));
+            used = std::max(used, number(CFSTR("In use system memory")));
+            CFRelease(d);
+        }
+        IOObjectRelease(it);
+        s.gpu_util = std::min(100.0, top);
+        if (used >= 0) { s.vram_used_mb = used / 1048576.0; s.vram_budget_mb = ram_mb; }   // grafiken delar datorns minne
+    }
+#endif
 
     void sample(Snapshot& s, double dt) {
         s.cpu_cores = int(std::max(1u, std::thread::hardware_concurrency()));
@@ -146,6 +176,35 @@ struct Monitor::Impl {
         mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
         if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &n) == KERN_SUCCESS)
             s.ram_mb = double(info.resident_size) / 1048576.0;
+        const mach_port_t host = mach_host_self();
+        host_cpu_load_info load{};
+        n = HOST_CPU_LOAD_INFO_COUNT;
+        if (host_statistics(host, HOST_CPU_LOAD_INFO, reinterpret_cast<host_info_t>(&load), &n) == KERN_SUCCESS) {
+            double total = 0;
+            for (natural_t t : load.cpu_ticks) total += t;
+            const double busy = total - load.cpu_ticks[CPU_STATE_IDLE];
+            if (sys_total_last >= 0 && total > sys_total_last) s.cpu_system = 100.0 * (busy - sys_busy_last) / (total - sys_total_last);
+            sys_busy_last = busy;
+            sys_total_last = total;
+        }
+        uint64_t ram = 0;
+        size_t size = sizeof ram;
+        sysctlbyname("hw.memsize", &ram, &size, nullptr, 0);
+        vm_statistics64 vm{};
+        n = HOST_VM_INFO64_COUNT;
+        if (ram && host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &n) == KERN_SUCCESS) {
+            // Som "Använt minne" i Aktivitetskontroll: program, låst och komprimerat, inte filcachen.
+            const double pages = double(vm.internal_page_count) - vm.purgeable_count + vm.wire_count + vm.compressor_page_count;
+            s.ram_system_pct = 100.0 * pages * double(vm_kernel_page_size) / double(ram);
+        }
+        mach_port_deallocate(mach_task_self(), host);
+        rusage_info_v2 io{};
+        if (proc_pid_rusage(getpid(), RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t*>(&io)) == 0) {
+            if (io_init) s.disk_read_mb = double(io.ri_diskio_bytesread - io_last) / dt / 1e6;
+            io_last = io.ri_diskio_bytesread;
+            io_init = true;
+        }
+        gpu(s, double(ram) / 1048576.0);
 #else
         {
             std::ifstream f("/proc/self/stat");

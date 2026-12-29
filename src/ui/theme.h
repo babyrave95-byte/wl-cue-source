@@ -15,7 +15,7 @@ inline const ImVec4 panel{0.105f, 0.115f, 0.13f, 1.0f};
 }
 
 void apply_theme(float scale);
-void load_fonts(float scale);
+void load_fonts(float scale, float density = 1.0f);   // density: bildpunkter per punkt (Retina = 2)
 extern ImFont* font_big;     // GO-knappen och cuenamnet i standby
 extern ImFont* font_mono;    // tider
 

@@ -8,7 +8,7 @@
 
 namespace render {
 
-// Fönstret tar inte över tangentbord och mus när man klickar på det (Windows).
+// Fönstret tar inte över tangentbord och mus när man klickar på det (Windows och Mac). På Mac ligger det också över menyraden.
 void keep_inactive(SDL_Window* window);
 
 class WindowPresenter {

@@ -13,8 +13,10 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <deque>
 #include <iostream>
@@ -42,7 +44,7 @@ namespace {
 // FFmpegs vanliga läsning allokerar ett nytt paket per bild och går via filcachen, vilket med många lager samtidigt
 // räckte till ungefär halva diskens hastighet. Här:
 //  - läses paketet i en buffert som återanvänds,
-//  - på Windows utan filcachen (disken skriver direkt i bufferten, en kopiering mindre genom arbetsminnet),
+//  - på Windows och Mac utan filcachen (disken skriver direkt i bufferten, en kopiering mindre genom arbetsminnet),
 //  - och nästa paket kan förhämtas medan det här packas upp, så att disken inte står still emellan.
 class RawFile {
 public:
@@ -69,8 +71,14 @@ public:
         for (Slot& s : slots_) s.ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         return true;
 #else
-        fd_ = ::open(utf8_path.c_str(), O_RDONLY);
-        return fd_ >= 0;
+        fd_ = ::open(utf8_path.c_str(), O_RDONLY | O_CLOEXEC);
+        if (fd_ < 0) return false;
+#if defined(__APPLE__)
+        unbuffered_ = ::fcntl(fd_, F_NOCACHE, 1) == 0;
+#endif
+        quit_ = false;
+        reader_ = std::thread([this] { work(); });
+        return true;
 #endif
     }
 
@@ -86,6 +94,12 @@ public:
             s.ov.hEvent = nullptr;
         }
 #else
+        if (reader_.joinable()) {
+            { std::lock_guard<std::mutex> l(m_); quit_ = true; }
+            cv_.notify_all();
+            reader_.join();
+        }
+        for (Slot& s : slots_) { s.pending = false; s.pos = -1; }
         if (fd_ >= 0) ::close(fd_);
         fd_ = -1;
 #endif
@@ -106,18 +120,20 @@ public:
         current_ = int(hit - slots_);
         return data;
 #else
-        Slot& s = slots_[0];
-        s.mem.resize(size);
-        uint8_t* dst = s.mem.data();
-        size_t left = size;
-        while (left > 0) {
-            const ssize_t got = ::pread(fd_, dst, left, off_t(pos));
-            if (got <= 0) return nullptr;
-            pos += got;
-            dst += got;
-            left -= size_t(got);
+        std::unique_lock<std::mutex> l(m_);
+        cv_.wait(l, [&] { return !busy_ && !slots_[0].pending && !slots_[1].pending; });
+        int hit = -1;
+        for (int i = 0; i < 2; ++i) if (slots_[i].pos == pos && slots_[i].size == size && slots_[i].data) hit = i;
+        l.unlock();                      // läsaren vilar tills nästa prefetch
+        if (hit < 0) {
+            hit = current_ ^ 1;
+            slots_[hit].pos = pos;
+            slots_[hit].size = size;
+            load(slots_[hit]);
         }
-        return s.mem.data();
+        current_ = hit;
+        slots_[hit].pos = -1;
+        return slots_[hit].data;
 #endif
     }
 
@@ -128,7 +144,15 @@ public:
         if (s.pending) return;
         start(s, pos, size);
 #else
-        (void)pos; (void)size;
+        {
+            std::lock_guard<std::mutex> l(m_);
+            Slot& s = slots_[current_ ^ 1];
+            s.pos = pos;
+            s.size = size;
+            s.data = nullptr;
+            s.pending = true;
+        }
+        cv_.notify_all();
 #endif
     }
 
@@ -138,9 +162,9 @@ private:
         int64_t pos = -1;
         size_t size = 0;
         bool pending = false;
+        uint8_t* data = nullptr;   // paketets början i mem
 #if defined(_WIN32)
         OVERLAPPED ov{};
-        uint8_t* data = nullptr;   // paketets början i mem
         DWORD span = 0;            // så mycket som läses (hela sektorer utan filcachen)
 #endif
     };
@@ -197,7 +221,44 @@ private:
 
     HANDLE h_ = INVALID_HANDLE_VALUE;
 #else
+    // Läser in platsens paket. Utan filcachen läses hela minnessidor, som på Windows.
+    void load(Slot& s) {
+        constexpr int64_t PAGE = 16384;
+        const int64_t first = unbuffered_ ? s.pos & ~(PAGE - 1) : s.pos;
+        const size_t needed = size_t(s.pos - first) + s.size;
+        const size_t span = unbuffered_ ? (needed + size_t(PAGE) - 1) & ~size_t(PAGE - 1) : needed;
+        if (s.mem.size() < span + size_t(PAGE)) s.mem.resize(span + size_t(PAGE));
+        uint8_t* base = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(s.mem.data()) + PAGE - 1) & ~uintptr_t(PAGE - 1));
+        size_t got = 0;
+        while (got < needed) {
+            const ssize_t n = ::pread(fd_, base + got, span - got, off_t(first) + off_t(got));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            got += size_t(n);
+        }
+        s.data = got >= needed ? base + (s.pos - first) : nullptr;
+    }
+
+    void work() {
+        std::unique_lock<std::mutex> l(m_);
+        for (;;) {
+            cv_.wait(l, [this] { return quit_ || slots_[0].pending || slots_[1].pending; });
+            if (quit_) return;
+            Slot& s = slots_[slots_[0].pending ? 0 : 1];
+            busy_ = true;
+            l.unlock();
+            load(s);
+            l.lock();
+            s.pending = busy_ = false;
+            cv_.notify_all();
+        }
+    }
+
     int fd_ = -1;
+    std::thread reader_;                 // hämtar nästa paket medan det förra packas upp
+    std::mutex m_;
+    std::condition_variable cv_;
+    bool busy_ = false, quit_ = false;
 #endif
     bool unbuffered_ = false;
 };

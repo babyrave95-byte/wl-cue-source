@@ -5,6 +5,9 @@
 #if defined(_WIN32)
 #include <windows.h>
 #include <shobjidl.h>
+#elif defined(__APPLE__)
+#include "platform/mac.h"
+#include <SDL.h>
 #endif
 
 namespace ui {
@@ -42,6 +45,25 @@ static void set_filter(IFileDialog* d, FileFilter f) {
         case FileFilter::Font: d->SetFileTypes(2, font); break;
         case FileFilter::Workspace: d->SetFileTypes(2, ws); d->SetDefaultExtension(L"wlcue"); break;
     }
+}
+#elif defined(__APPLE__)
+static std::vector<std::string> extensions(FileFilter f) {
+    switch (f) {
+        case FileFilter::Media: return {"mov", "mp4", "m4v", "mkv", "avi", "mxf", "wlc", "wlc2", "webm", "ts", "wav", "aif", "aiff", "mp3", "flac", "ogg", "m4a", "aac",
+                                        "png", "jpg", "jpeg", "tif", "tiff", "bmp", "tga", "exr", "webp", "gif"};
+        case FileFilter::Audio: return {"wav", "aif", "aiff", "mp3", "flac", "ogg", "m4a", "aac", "mov", "mp4", "wlc"};
+        case FileFilter::Video: return {"mov", "mp4", "m4v", "mkv", "avi", "mxf", "wlc", "wlc2", "webm", "ts"};
+        case FileFilter::Image: return {"png", "jpg", "jpeg", "tif", "tiff", "bmp", "tga", "exr", "webp", "gif"};
+        case FileFilter::Font: return {"ttf", "otf", "ttc"};
+        case FileFilter::Workspace: return {"wlcue"};
+    }
+    return {};
+}
+// Det som skrevs i rutan har SDL också sett. Utan det här skulle ett mellanslag i ett filnamn bli ett GO.
+static void forget_keys() {
+    SDL_PumpEvents();
+    SDL_FlushEvents(SDL_KEYDOWN, SDL_TEXTINPUT);
+    SDL_ResetKeyboard();
 }
 #else
 static std::vector<std::string> run_lines(const std::string& cmd) {
@@ -92,10 +114,8 @@ std::vector<std::string> open_files(const char* title, FileFilter filter, bool m
     }
     if (SUCCEEDED(com)) CoUninitialize();
 #elif defined(__APPLE__)
-    std::string cmd = std::string("osascript -e 'set f to choose file with prompt \"") + title + "\"" +
-                      (multiple ? " with multiple selections allowed" : "") +
-                      "' -e 'set out to \"\"' -e 'repeat with x in (f as list)' -e 'set out to out & POSIX path of x & linefeed' -e 'end repeat' -e 'out' 2>/dev/null";
-    result = run_lines(cmd);
+    result = mac::open_files(title, extensions(filter), multiple);
+    forget_keys();
 #else
     (void)filter;
     result = run_lines(std::string("zenity --file-selection ") + (multiple ? "--multiple --separator='\n' " : "") + "--title=\"" + title + "\" 2>/dev/null");
@@ -122,8 +142,8 @@ std::string save_file(const char* title, const std::string& suggested) {
     }
     if (SUCCEEDED(com)) CoUninitialize();
 #elif defined(__APPLE__)
-    auto lines = run_lines(std::string("osascript -e 'POSIX path of (choose file name with prompt \"") + title + "\" default name \"" + suggested + "\")' 2>/dev/null");
-    if (!lines.empty()) result = lines[0];
+    result = mac::save_file(title, suggested);
+    forget_keys();
 #else
     auto lines = run_lines(std::string("zenity --file-selection --save --confirm-overwrite --filename=\"") + suggested + "\" --title=\"" + title + "\" 2>/dev/null");
     if (!lines.empty()) result = lines[0];

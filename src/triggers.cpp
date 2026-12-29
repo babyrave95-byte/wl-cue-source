@@ -1,5 +1,6 @@
 // Det som startar cuer utan GO: tangenter, MIDI och klockslag.
 #include "app.h"
+#include "ui/keys.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -22,9 +23,14 @@ static std::string key_text(const SDL_Keysym& k) {
     } else name = SDL_GetKeyName(k.sym);
     if (name.empty()) return "";
     std::string mods;
-    if (k.mod & KMOD_CTRL) mods += "Ctrl+";
+#if defined(__APPLE__)
+    const int ctrl = KMOD_GUI, win = KMOD_CTRL;             // se ui/keys.h
+#else
+    const int ctrl = KMOD_CTRL, win = KMOD_GUI;
+#endif
+    if (k.mod & ctrl) mods += "Ctrl+";
     if (k.mod & KMOD_ALT) mods += "Alt+";
-    if (k.mod & KMOD_GUI) mods += "Win+";
+    if (k.mod & win) mods += "Win+";
     if (k.mod & KMOD_SHIFT) mods += "Shift+";
     return mods + name;
 }
@@ -33,7 +39,11 @@ static std::string key_text(const SDL_Keysym& k) {
 static bool reserved(const std::string& key) {
     static const char* taken[] = {"Space", "Escape", "Up", "Down", "Ctrl+Up", "Ctrl+Down", "Delete", "Backspace", "Alt+Backspace", "Tab", "Return", "Alt+F4",
                                   "Ctrl+S", "Ctrl+Shift+S", "Ctrl+O", "Ctrl+N", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y", "Ctrl+D", "Ctrl+G", "Ctrl+I",
-                                  "Ctrl+L", "Ctrl+Shift+P"};
+                                  "Ctrl+L", "Ctrl+Shift+P",
+#if defined(__APPLE__)
+                                  "Ctrl+Q", "Ctrl+W", "Ctrl+H", "Ctrl+M", "Ctrl+Backspace", "Ctrl+Tab",   // macOS egna
+#endif
+                                  };
     if (std::any_of(std::begin(taken), std::end(taken), [&](const char* t) { return key == t; })) return true;
     return key.size() == 6 && key.compare(0, 5, "Ctrl+") == 0 && key[5] >= '0' && key[5] <= '9';
 }
@@ -53,13 +63,13 @@ bool App::cue_key(const SDL_KeyboardEvent& e) {
         if (!c || e.keysym.sym == SDLK_ESCAPE) { learn = Learn::None; return true; }
         const std::string key = key_text(e.keysym);
         if (key.empty() || e.repeat) return true;
-        if (reserved(key)) { set_status(key + " is used by WL Cue. Choose another key"); return true; }
+        if (reserved(key)) { set_status(ui::key_label(key) + " is used by WL Cue. Choose another key"); return true; }
         checkpoint();
         c->hotkey = key;
         learn = Learn::None;
         std::string others;
         ws.for_each([&](const CuePtr& o, int) { if (o != c && o->hotkey == key) others += (others.empty() ? "" : ", ") + ws.label(o->id); });
-        if (!others.empty()) set_status(key + " also starts " + others);
+        if (!others.empty()) set_status(ui::key_label(key) + " also starts " + others);
         return true;
     }
     if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal()) return false;

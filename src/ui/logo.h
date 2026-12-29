@@ -12,6 +12,7 @@ std::vector<uint8_t> logo_pixels(int size);
 void set_window_icon(SDL_Window* w);
 // Loggan som textur, förminskad till size x size. 0 = filen saknas.
 GLuint logo_texture(int size);
+inline float logo_density = 1.0f;           // bildpunkter per punkt (Retina = 2)
 void free_logo_textures();
 
 }

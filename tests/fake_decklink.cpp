@@ -1,4 +1,4 @@
-// Ett låtsat DeckLink-kort för tester på Linux: samma gränssnitt som drivrutinens libDeckLinkAPI.so, med en klocka i egen tråd.
+// Ett låtsat DeckLink-kort för tester på Linux och Mac: samma gränssnitt som drivrutinens bibliotek, med en klocka i egen tråd.
 // Lägg mappen med biblioteket i LD_LIBRARY_PATH så hittar programmet kortet "Fake DeckLink".
 // WLCUE_FAKE_DECKLINK_OUT=<fil>: varje visad bild skrivs dit (BGRA), och fil.txt får vad som har hänt.
 #include "linux/DeckLinkAPI.h"
@@ -14,6 +14,13 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__APPLE__)
+extern "C" const void* CFStringCreateWithCString(const void* allocator, const char* text, uint32_t encoding);
+static const char* text(const char* s) { return static_cast<const char*>(CFStringCreateWithCString(nullptr, s, 0x08000100)); }
+#else
+static const char* text(const char* s) { return strdup(s); }
+#endif
 
 namespace {
 
@@ -35,7 +42,7 @@ const ModeInfo MODES[] = {{bmdModeHD1080p25, "1080p25", 1920, 1080, 1000, 25000,
 struct Mode : Com<IDeckLinkDisplayMode> {
     const ModeInfo& m;
     explicit Mode(const ModeInfo& x) : m(x) {}
-    HRESULT GetName(const char** n) override { *n = strdup(m.name); return S_OK; }
+    HRESULT GetName(const char** n) override { *n = text(m.name); return S_OK; }
     BMDDisplayMode GetDisplayMode() override { return m.id; }
     long GetWidth() override { return m.w; }
     long GetHeight() override { return m.h; }
@@ -227,8 +234,8 @@ struct Device : Com<IDeckLink> {
         else { *p = nullptr; return E_NOINTERFACE; }
         return S_OK;
     }
-    HRESULT GetModelName(const char** n) override { *n = strdup("Fake DeckLink"); return S_OK; }
-    HRESULT GetDisplayName(const char** n) override { *n = strdup("Fake DeckLink"); return S_OK; }
+    HRESULT GetModelName(const char** n) override { *n = text("Fake DeckLink"); return S_OK; }
+    HRESULT GetDisplayName(const char** n) override { *n = text("Fake DeckLink"); return S_OK; }
 };
 struct Iterator : Com<IDeckLinkIterator> {
     bool given = false;

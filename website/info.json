@@ -1,10 +1,11 @@
 {
   "name": "WL Cue",
-  "description": "Free cue player for shows on Windows. Plays video, audio, images and text from a cue list, with several screens, NDI and DeckLink.",
+  "description": "Free cue player for shows on Mac and Windows. Plays video, audio, images and text from a cue list, with several screens, NDI and DeckLink.",
   "icon": { "file": "wlcue-icon.webp", "width": 400, "height": 400 },
   "intro": "A cue player for shows and events. Build a list of video, audio, images and text, and press GO.",
   "versions": [
     { "version": "0.4.0", "date": "2026-12-28", "news": [
+      "Now also for Mac with Apple Silicon, with the same functions as on Windows",
       "The next cue crossfades from the one that is playing. Turn it off for the show or for a cue",
       "Spread one picture over several screens with a virtual output, and map it with corners, rotation and soft edges",
       "Start a cue with a key, a MIDI note or at a time of day, and choose what happens to the other cues",
@@ -26,9 +27,10 @@
     ] }
   ],
   "downloads": [
+    { "label": "Download for Mac", "detail": "M1 or later", "size": "16 MB", "file": "WL-Cue-{version}-mac-arm64.dmg" },
     { "label": "Download for Windows", "detail": "64-bit", "size": "56 MB", "file": "WL-Cue-{version}-win-x64.zip" }
   ],
-  "requirements": "Free and open source. Version {version}.\nNeeds Windows 10 or later, a processor with AVX2 and a graphics driver with OpenGL 3.2.",
+  "requirements": "Free and open source. Version {version}.\nMac needs M1 or later and macOS 15 or later. Windows needs version 10 or later, a processor with AVX2 and a graphics driver with OpenGL 3.2.",
   "companion": {
     "version": "1.0.0", "size": "46 kB", "file": "widelane-wlcue-1.0.0.tgz",
     "text": "Control WL Cue from a Stream Deck. There are ready-made buttons for GO, standby, stop, pause, time left, master level, outputs and every cue in the show.",
@@ -75,6 +77,7 @@
       ] }
     ] },
     { "title": "Keys", "content": [
+      "On a Mac, use Cmd instead of Ctrl. The same show file works on Mac and Windows.",
       { "table": [
         ["Key", "What it does"],
         ["Space", "GO"],
@@ -90,12 +93,20 @@
     ] }
   ],
   "help": [
+    { "heading": "Mac" },
+    { "steps": [
+      "Open the downloaded file and drag WL Cue to Applications.",
+      "Open WL Cue. The first time, macOS stops it because the app is not registered with Apple. Click Done.",
+      "Open System Settings › Privacy & Security, scroll down and click Open Anyway next to WL Cue."
+    ] },
+    "The app does not work on Macs with an Intel processor.",
+    { "heading": "Windows" },
     { "steps": [
       "Right-click the downloaded file and choose Extract All.",
       "Open the folder and start WL Cue.exe. It needs the other files in the folder.",
       "If a blue warning appears, click More info and then Run anyway. It appears because the app is not registered with Microsoft."
     ] },
-    "The program is new. It has been tested on one Windows laptop with two screens and NDI, but not with projectors, a MIDI device or a real DeckLink card. Try it on your own computer before you use it in a show."
+    "The program is new. It has been tested on one Windows laptop with two screens and NDI, and on one MacBook Pro without extra screens, but not with projectors, a MIDI device or a real DeckLink card. Try it on your own computer before you use it in a show."
   ],
   "footer": "Free software under the GNU GPL, version 3 or later. [Source code](https://github.com/babyrave95-byte/wl-cue-source)\nNDI® is a registered trademark of Vizrt NDI AB. [ndi.video](https://ndi.video)"
 }

@@ -283,7 +283,57 @@ void Picture::release() {
     *this = Picture{};
 }
 
+// Ritar en liten bild med WLC1-programmet till båda texturformaten. Drivrutinen gör klart programmet
+// först när det används, och det ska ske när WL Cue startar, inte när den första filmen får GO.
+static void warm_wlc1() {
+    const GLuint prog = wlc1_program();
+    if (!prog) return;
+    GLint prev_fbo = 0, vp[4] = {};
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_VIEWPORT, vp);
+    const uint32_t zeros[64] = {};
+    GLuint buf = 0, views[2] = {}, target[2] = {};
+    glGenBuffers(1, &buf);
+    glGenTextures(2, views);
+    glGenTextures(2, target);
+    glBindBuffer(GL_TEXTURE_BUFFER, buf);
+    glBufferData(GL_TEXTURE_BUFFER, sizeof zeros, zeros, GL_STATIC_DRAW);
+    glUseProgram(prog);
+    const GLenum formats[2] = {GL_RGBA32UI, GL_R32UI};
+    const char* names[2] = {"uGroups", "uWords"};
+    for (int i = 0; i < 2; ++i) {
+        glActiveTexture(GL_TEXTURE0 + GLenum(i));
+        glBindTexture(GL_TEXTURE_BUFFER, views[i]);
+        glTexBuffer(GL_TEXTURE_BUFFER, formats[i], buf);
+        glUniform1i(glGetUniformLocation(prog, names[i]), i);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glUniform1i(glGetUniformLocation(prog, "uWordCount"), 64);
+    glUniform1i(glGetUniformLocation(prog, "uGroupsX"), 1);
+    glUniform1f(glGetUniformLocation(prog, "uDivisor"), 255.0f);
+    glBindVertexArray(g_wlc1_vao);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_wlc1_fbo);
+    glDisable(GL_BLEND);
+    glViewport(0, 0, 4, 4);
+    for (int i = 0; i < 2; ++i) {
+        int spec[3];
+        texture_storage(target[i], spec, 4, 4, i ? GL_R16 : GL_R8, GL_RED, i ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, nullptr);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target[i], 0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+    glFinish();
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    glBindVertexArray(0);
+    glBindBuffer(GL_TEXTURE_BUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prev_fbo));
+    glViewport(vp[0], vp[1], vp[2], vp[3]);
+    glDeleteTextures(2, target);
+    glDeleteTextures(2, views);
+    glDeleteBuffers(1, &buf);
+}
+
 bool Painter::init() {
+    warm_wlc1();
     prog_ = compile_program(
         "#version 150 core\n"
         "in vec2 aPos;\n"

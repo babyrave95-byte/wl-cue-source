@@ -356,7 +356,9 @@ void Outputs::present(show::Workspace& ws, bool vsync) {
             w.presenter = std::make_unique<WindowPresenter>();
             w.display = d;
             w.fullscreen = fullscreen;
+            #if !defined(__APPLE__)                  // på Mac har keep_inactive redan lagt fönstret ännu högre, över menyraden
             if (w.window && fullscreen) SDL_SetWindowAlwaysOnTop(w.window, SDL_TRUE);
+#endif
         } else {
             SDL_SetWindowTitle(w.window, ("WL Cue - " + out.name).c_str());
         }

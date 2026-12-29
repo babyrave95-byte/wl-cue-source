@@ -72,7 +72,8 @@ void set_window_icon(SDL_Window* w) {
 #endif
 }
 
-GLuint logo_texture(int size) {
+GLuint logo_texture(int points) {
+    const int size = int(float(points) * logo_density);
     const auto it = g_textures.find(size);
     if (it != g_textures.end()) return it->second;
     GLuint tex = 0;

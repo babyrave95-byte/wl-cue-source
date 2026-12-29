@@ -167,6 +167,15 @@ int main() {
     CHECK(control::decode_midi(0x7F3C91, ev) && !ev.release && ev.message.channel == 2 && ev.message.number == 60 && ev.message.value == 127);
     CHECK(control::decode_midi(0x003C90, ev) && ev.release);
     CHECK(control::decode_midi(0x403C80, ev) && ev.release);
+    {   // CoreMIDI: flera meddelanden i rad, status som gäller två noter, klocka mitt i, sysex emellan, programbyte
+        const uint8_t bytes[] = {0x90, 60, 100, 61, 0xF8, 0, 0xF0, 0x7E, 1, 2, 0xF7, 0xC3, 5, 0xB1, 20, 127, 0x90, 62};
+        std::vector<control::MidiEvent> got;
+        control::decode_midi_bytes(bytes, sizeof bytes, got);
+        CHECK(got.size() == 4 && got[0].message.number == 60 && got[0].message.value == 100 && !got[0].release);
+        CHECK(got[1].message.number == 61 && got[1].release);
+        CHECK(got[2].message.type == MidiType::Program && got[2].message.number == 5 && got[2].message.channel == 4);
+        CHECK(got[3].message.type == MidiType::Control && got[3].message.channel == 2 && got[3].message.value == 127);
+    }
     CHECK(control::decode_midi(0x0005C0, ev) && ev.message.type == MidiType::Program && ev.message.number == 5);
     CHECK(!control::decode_midi(0xF8, ev));
 

@@ -3,6 +3,11 @@
 #endif
 #include "render/window_present.h"
 
+#if defined(__APPLE__)
+#include <SDL_syswm.h>
+#include "platform/mac.h"
+#endif
+
 #if defined(_WIN32)
 #include <SDL_syswm.h>
 #include <d3d11.h>
@@ -246,7 +251,15 @@ void WindowPresenter::end(SDL_Window* window, bool wait) {
 
 #else
 
+#if defined(__APPLE__)
+void keep_inactive(SDL_Window* window) {
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (window && SDL_GetWindowWMInfo(window, &info) && info.subsystem == SDL_SYSWM_COCOA) mac::make_output_window((void*)info.info.cocoa.window);
+}
+#else
 void keep_inactive(SDL_Window*) {}
+#endif
 struct WindowPresenter::Impl {};
 WindowPresenter::WindowPresenter() = default;
 WindowPresenter::~WindowPresenter() = default;

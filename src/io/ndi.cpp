@@ -48,6 +48,23 @@ void* open_library() {
 }
 void* symbol(void* lib, const char* name) { return reinterpret_cast<void*>(GetProcAddress(HMODULE(lib), name)); }
 #else
+#if defined(__APPLE__)
+const char* const HOW = "NDI is not installed. Install NDI Tools from ndi.video and try again";
+// NDI Tools lägger biblioteket inne i sina egna program. SDK:t och andra installationer lägger det i /usr/local/lib.
+void* open_library() {
+    namespace fs = std::filesystem;
+    std::vector<std::string> files;
+    for (const char* v : {"NDI_RUNTIME_DIR_V6", "NDI_RUNTIME_DIR_V5"}) if (const char* d = std::getenv(v)) files.push_back(std::string(d) + "/libndi.dylib");
+    files.push_back("/usr/local/lib/libndi.dylib");
+    files.push_back("/Library/NDI SDK for Apple/lib/macOS/libndi.dylib");
+    std::error_code ec;
+    for (fs::directory_iterator it("/Applications", ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().filename().string().rfind("NDI ", 0) == 0) files.push_back((it->path() / "Contents/Frameworks/libndi.dylib").string());
+    files.push_back("/Library/CoreMediaIO/Plug-Ins/DAL/NDIVideoOut.plugin/Contents/Frameworks/libndi.dylib");
+    for (const auto& f : files) if (void* h = dlopen(f.c_str(), RTLD_NOW | RTLD_LOCAL)) return h;
+    return nullptr;
+}
+#else
 const char* const HOW = "The NDI library (libndi) is not installed. Get it from ndi.video and try again";
 void* open_library() {
     for (const char* v : {"NDI_RUNTIME_DIR_V6", "NDI_RUNTIME_DIR_V5"})
@@ -57,6 +74,7 @@ void* open_library() {
     for (const char* f : {"libndi.so.6", "libndi.so.5", "libndi.dylib"}) if (void* h = dlopen(f, RTLD_NOW | RTLD_LOCAL)) return h;
     return nullptr;
 }
+#endif
 void* symbol(void* lib, const char* name) { return dlsym(lib, name); }
 #endif
 
