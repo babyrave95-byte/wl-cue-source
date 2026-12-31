@@ -1,8 +1,11 @@
 // Test av visningsmodellen: nya cuer, grupper, sparning och läsning, relativa sökvägar.
+#include "render/cards.h"
+#include "perf/capacity_result.h"
 #include "control/midi.h"
 #include "render/delay_line.h"
 #include "show/mapping.h"
 #include "show/workspace.h"
+#include "show/slideshow.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -265,12 +268,91 @@ int main() {
     remove_output(w, 0);
     CHECK(w.outputs.size() == 2 && w.outputs[1].regions.size() == 1 && w.outputs[1].regions[0].output == 0 && w.cues()[0]->output == 1);
 
+    {   // Bildspel: sparas, och bilderna hamnar rätt på utgången
+        Workspace s, r;
+        auto g = s.make(CueType::Group);
+        g->group_mode = GroupMode::Slideshow; g->slide_random = true; g->slide_pairs = false; g->slide_zoom = 0.25; g->slide_fit = SlideFit::Whole;
+        s.cues().push_back(g);
+        CHECK(r.from_json(s.to_json(), err));
+        const Cue& b = *r.cues()[0];
+        CHECK(b.group_mode == GroupMode::Slideshow && b.slide_random && !b.slide_pairs && b.slide_zoom == 0.25 && b.slide_fit == SlideFit::Whole && b.runs_itself());
+        const double wide = 16.0 / 9, tall = 9.0 / 16;
+        CHECK(pair_up(2.0 / 3, 2.0 / 3, wide) == Pair::Beside && pair_up(tall, 0.75, wide) == Pair::Beside);
+        CHECK(pair_up(1.5, 1.5, wide) == Pair::None && pair_up(tall, 1.5, wide) == Pair::None && pair_up(0, tall, wide) == Pair::None);
+        CHECK(pair_up(1.5, wide, tall) == Pair::Stacked && pair_up(tall, tall, tall) == Pair::None);
+        CHECK(pair_up(wide, wide, 2 * wide) == Pair::Beside);              // en bred LED-vägg
+        for (const double out_w : {1920.0, 1080.0, 3840.0}) for (const double shape : {wide, 1.5, 4.0 / 3, 1.0, 0.75, 2.0 / 3, tall, 3.0})
+            for (uint64_t seed = 1; seed < 9; ++seed) for (const double at : {0.0, 0.5, 1.0}) for (const SlideFit fit : {SlideFit::Auto, SlideFit::Whole, SlideFit::Fill}) {
+                const double out_h = 1080, zoom = 0.1;
+                Slide one; one.picture = shape; one.progress = at; one.seed = seed;
+                const SlideBox a = slide_box(one, fit, zoom, out_w, out_h);
+                CHECK(std::abs(a.w / a.h - shape) < 1e-6);                 // aldrig utdragen
+                const double left = a.x - a.w / 2 + out_w / 2, right = out_w / 2 - a.x - a.w / 2, up = a.y - a.h / 2 + out_h / 2, down = out_h / 2 - a.y - a.h / 2;
+                const bool fills = left < 1e-6 && right < 1e-6 && up < 1e-6 && down < 1e-6, inside = left > -1e-6 && right > -1e-6 && up > -1e-6 && down > -1e-6;
+                CHECK(fit == SlideFit::Fill ? fills : fit == SlideFit::Whole ? inside : fills || inside);
+                if (pair_up(shape, 0.7, out_w / out_h) == Pair::None) continue;
+                Slide first = one, second = one;
+                first.mate = 0.7; second.picture = 0.7; second.mate = shape; second.slot = 1;
+                const SlideBox p = slide_box(first, fit, zoom, out_w, out_h), q = slide_box(second, fit, zoom, out_w, out_h);
+                const bool apart = p.x + p.w / 2 < q.x - q.w / 2 || p.y + p.h / 2 < q.y - q.h / 2;
+                CHECK(apart && p.x - p.w / 2 > -out_w / 2 && q.x + q.w / 2 < out_w / 2 && p.y - p.h / 2 > -out_h / 2 && q.y + q.h / 2 < out_h / 2);
+                CHECK(std::abs((p.x - p.w / 2) + (q.x + q.w / 2)) < 1e-6 || std::abs(p.x) < 1e-6);        // de två tillsammans ligger mitt på
+            }
+        Slide still; still.picture = 1.5; still.seed = 3;
+        const SlideBox s0 = slide_box(still, SlideFit::Auto, 0, 1920, 1080);
+        still.progress = 1;
+        const SlideBox s1 = slide_box(still, SlideFit::Auto, 0, 1920, 1080);
+        CHECK(s0.w == s1.w && s0.x == s1.x && s0.y == s1.y);                // utan zoom står den still
+    }
+    {   // Kopiera och klistra in
+        Workspace s;
+        auto img = s.make(CueType::Image), g = s.make(CueType::Group), fade = s.make(CueType::Fade), in = s.make(CueType::Fade), v = s.make(CueType::Video);
+        img->file = "/media/foto å.jpg"; img->hotkey = "Ctrl+F5"; img->scale = 0.4; img->output = 1;
+        s.outputs.push_back(Output{});
+        in->target = img->id; g->group_mode = GroupMode::Slideshow; g->children = {img, in};
+        fade->target = v->id;
+        s.cues() = {g, fade, v};
+        s.path = "/media/show.wlcue";
+        const std::string text = s.copy({g, fade}, "A");
+        CHECK(Workspace::can_paste(text) && !Workspace::can_paste("hello") && s.paste("hello", "A").empty() && s.paste("{\"wlcue-cues\": 3}", "A").empty());
+        CHECK(s.paste("{\"format\":\"wlcue-cues\",\"cues\":[{\"id\":\"x\"}]}", "A").empty());
+        const auto made = s.paste(text, "A");
+        CHECK(made.size() == 2 && made[0]->children.size() == 2 && made[0]->group_mode == GroupMode::Slideshow);
+        const Cue& copy = *made[0]->children[0];
+        CHECK(copy.id != img->id && std::filesystem::u8path(copy.file) == std::filesystem::u8path(img->file) && copy.scale == 0.4 && copy.output == 1 && copy.hotkey.empty() && std::stoi(copy.number) == std::stoi(made[0]->number) + 1 && std::stoi(made[0]->number) > std::stoi(s.cues()[0]->number));
+        CHECK(made[0]->children[1]->target == copy.id && made[1]->target == v->id);     // målet följde med, eller är det gamla
+        s.cues().insert(s.cues().end(), made.begin(), made.end());
+        const auto again = s.paste(text, "A");
+        CHECK(again.size() == 2 && again[0]->id != made[0]->id && std::stoi(again[0]->number) > std::stoi(made[1]->number));
+        Workspace other;                                                     // en annan visning, med en enda utgång
+        auto x = other.make(CueType::Memo); other.cues().push_back(x);
+        for (int k = 0; k < 20; ++k) other.cues().push_back(other.make(CueType::Memo));
+        const auto there = other.paste(text, "B");
+        CHECK(there.size() == 2 && std::filesystem::u8path(there[0]->children[0]->file) == std::filesystem::u8path("/media/foto å.jpg") && there[0]->children[0]->output == 0);
+        CHECK(there[0]->children[1]->target == there[0]->children[0]->id && there[1]->target == 0);
+    }
+
     // Skadad fil
     Workspace bad;
     CHECK(!bad.from_json("{not json", err));
     CHECK(!bad.from_json("{\"format\":\"other\"}", err));
     CHECK(apply_curve(Curve::SCurve, 0.5) == 0.5);
     CHECK(db_to_gain(-60) == 0.0);
+    // Det som utlovas för 4K50: aldrig mer än det som gick i verkligheten
+    auto promised = [](int films, int clean, const char* remote) { perf::Capacity c; c.known = true; c.films = films; c.clean = clean; c.remote = remote; perf::promise(c); return c.text(); };
+    CHECK(promised(4, 8, "") == "4 to 6" && promised(4, 8, "Chrome Remote Desktop") == "3 to 5" && promised(5, 9, "") == "5 to 7");
+    CHECK(promised(1, 1, "x") == "1" && promised(0, 2, "") == "0 to 2" && promised(5, 5, "") == "5");
+    CHECK(same_file("/a/b/film.mov", "/a//b/./film.mov") && !same_file("/a/film.mov", "/b/film.mov") && !same_file("", "/a"));
+#if defined(_WIN32)
+    CHECK(same_file("C:/Filmer/Å.mov", "c:\\Filmer\\Å.mov"));
+#endif
+    // Sitter skärmen på ett annat grafikkort?
+    const char* rtx = "NVIDIA GeForce RTX 3070 Laptop GPU/PCIe/SSE2";
+    CHECK(render::other_card(rtx, "Intel(R) UHD Graphics"));
+    CHECK(!render::other_card(rtx, "NVIDIA GeForce RTX 3070 Laptop GPU"));
+    CHECK(render::other_card(rtx, "NVIDIA GeForce GTX 1650"));
+    CHECK(!render::other_card(rtx, "") && !render::other_card(rtx, "Microsoft Basic Display Adapter") && !render::other_card("Apple M2 Pro", "Apple M2 Pro"));
+    CHECK(!render::other_card("Intel(R) UHD Graphics 770", "Intel(R) UHD Graphics") && !render::other_card("AMD Radeon(TM) Graphics", "AMD Radeon Graphics"));
     if (failures) { std::cerr << failures << " failure(s)\n"; return 1; }
     std::cout << "model test ok\n";
     return 0;

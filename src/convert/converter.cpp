@@ -64,6 +64,7 @@ Item* Converter::find(uint64_t id) {
 }
 
 void Converter::ask(Item item) {
+    item.original_bytes = size_of(item.input);
     {
         std::lock_guard<std::mutex> lock(m_);
         // Samma fil i flera cuer konverteras en gång.

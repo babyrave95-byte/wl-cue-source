@@ -6,6 +6,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
+#include <set>
+#include <algorithm>
 #include <thread>
 
 #undef main      // SDL:s paket döper om main på Windows
@@ -44,6 +47,14 @@ static std::string wav(double seconds) {
     auto u16 = [&](uint16_t v) { f.write(reinterpret_cast<const char*>(&v), 2); };
     f << "RIFF"; u32(36 + size); f << "WAVEfmt "; u32(16); u16(1); u16(2); u32(48000); u32(192000); u16(4); u16(16); f << "data"; u32(size);
     f << std::string(size, '\0');
+    return p.u8string();
+}
+
+static std::string ppm(int w, int h) {
+    static int n = 0;
+    const auto p = std::filesystem::temp_directory_path() / ("wlcue-engine-" + std::to_string(n++) + ".ppm");
+    std::ofstream f(p, std::ios::binary);
+    f << "P6\n" << w << " " << h << "\n255\n" << std::string(size_t(w * h * 3), 'x');
     return p.u8string();
 }
 
@@ -281,6 +292,70 @@ int main() {
         s.e.start(text); s.run(1.0);
         CHECK(!s.of(g) && !s.of(a) && s.of(text));
     }
+    {   // Bildspel: stående bilder parvis, i samma övergång, och bara det som syns
+        Show s;
+        auto g = s.add(CueType::Group), after = s.add(CueType::Text);
+        auto pic = [&](int w, int h) { auto c = s.ws.make(CueType::Image); c->file = ppm(w, h); g->children.push_back(c); return c; };
+        auto a = pic(90, 160), b = pic(90, 160), wide = pic(160, 90), c = pic(90, 160);
+        auto sound = s.ws.make(CueType::Memo); g->children.push_back(sound);
+        auto off = pic(160, 90); off->armed = false;
+        g->group_mode = GroupMode::Slideshow; g->playlist_loop = true; g->playlist_fade = 0.2; g->playlist_still = 0.6;
+        s.e.prepare_around_playhead(); s.run(0.3);                         // måtten läses i bakgrunden
+        s.e.go(); s.run(0.1);
+        CHECK(s.of(a) && s.of(b) && !s.of(wide) && s.e.playhead == after->id);
+        CHECK(s.of(a) && s.of(b) && s.of(a)->slide == s.of(b)->slide && s.of(b)->slot == 1 && std::abs(s.of(a)->mate - 0.5625) < 1e-6 && s.of(b)->mate > 0 && s.of(a)->action_start == s.of(b)->action_start);
+        s.run(0.4);                                                         // 0,5 s: mitt i övergången
+        CHECK(s.of(a) && s.of(b) && s.of(wide) && s.of(a)->leaving_to == s.of(wide)->serial && s.of(b)->leaving_to == s.of(wide)->serial && s.of(wide)->mate == 0);
+        s.run(0.2);
+        CHECK(!s.of(a) && !s.of(b) && s.of(wide));
+        s.run(0.4);                                                         // c är ensam sist på varvet
+        CHECK(s.of(c) && s.of(c)->mate == 0 && !s.of(a) && !s.of(sound) && !s.of(off));
+        s.run(0.4);                                                         // slingan, och paret tonar in tillsammans
+        CHECK(s.of(a) && s.of(b) && s.of(a)->mix == s.of(b)->mix && s.of(a)->order == s.of(b)->order);
+        s.e.stop_cue(g->id); s.run(0.5);
+        CHECK(s.e.instances().empty());
+        // Utan slinga och par: alla en gång, en i taget, och sedan nästa cue
+        g->slide_pairs = false; g->playlist_loop = false; g->playlist_still = 0.3; g->playlist_fade = 0.05; g->cont = Continue::AutoFollow;
+        s.e.start(g);
+        std::vector<uint32_t> shown;
+        size_t most = 0;
+        for (int k = 0; k < 40 && !s.of(after); ++k) {
+            s.run(0.05);
+            size_t now = 0;
+            for (const auto& i : s.e.instances()) if (i->slideshow && !i->leaving_to) { ++now; if (shown.empty() || shown.back() != i->cue->id) shown.push_back(i->cue->id); }
+            most = std::max(most, now);
+        }
+        CHECK(most == 1 && shown == (std::vector<uint32_t>{a->id, b->id, wide->id, c->id}) && s.of(after));
+        // Slumpad ordning: alla en gång per varv, aldrig samma två gånger i rad, och en stående bild får sällskap av en annan
+        s.e.stop_all(0); s.run(0.02);
+        g->slide_random = g->slide_pairs = g->playlist_loop = true; g->playlist_still = 0.12; g->playlist_fade = 0.02;
+        s.e.start(g);
+        std::vector<uint64_t> seen;
+        std::map<uint32_t, int> times;
+        std::vector<uint32_t> order;
+        for (const double end = s.e.now() + 2.5; s.e.now() < end;) {
+            s.run(0.01);
+            for (const auto& i : s.e.instances())
+                if (i->slideshow && std::find(seen.begin(), seen.end(), i->serial) == seen.end()) { seen.push_back(i->serial); order.push_back(i->cue->id); ++times[i->cue->id]; }
+        }
+        CHECK(times.size() == 4 && order.size() >= 16);
+        for (size_t k = 0; k + 4 <= order.size(); k += 4) CHECK((std::set<uint32_t>(order.begin() + ptrdiff_t(k), order.begin() + ptrdiff_t(k + 4)).size() == 4));
+        for (size_t k = 1; k < order.size(); ++k) CHECK(order[k] != order[k - 1]);
+        // En vanlig cue ersätter hela bildspelet
+        s.ws.settings.crossfade_stops = true; g->cont = Continue::None;
+        s.e.start(after); s.run(0.6);
+        CHECK(!s.of(g) && s.e.instances().size() == 1 && s.of(after));
+        // En trasig bild hoppas över, och bara trasiga avslutar gruppen
+        s.e.stop_all(0); s.run(0.02);
+        a->file = "/finns/inte.jpg"; g->slide_random = false; g->playlist_still = 0.3;
+        s.e.start(g); s.run(0.05);
+        CHECK(!s.of(a) && s.of(b));
+        s.e.stop_all(0); g->children = {a}; s.e.start(g); s.run(0.05);
+        CHECK(s.e.instances().empty());
+        // Tomt bildspel
+        g->children.clear(); s.e.start(g); s.run(0.05);
+        CHECK(s.e.instances().empty());
+    }
     {   // Auto-follow med minustid: nästa startar innan den förra är slut, och övergången är lika lång
         Show s;
         auto a = s.add(CueType::Text), b = s.add(CueType::Text), c = s.add(CueType::Text, 3);
@@ -397,6 +472,7 @@ int main() {
         CHECK(s.of(a)->out_gain < 0.6 && s.of(a)->out_gain > 0.05);
         s.e.toggle_pause(s.of(a));
         s.e.seek(s.of(a), 1); s.e.seek(s.of(a), 2); play(0.2);           // den sista platsen gäller
+        for (int k = 0; k < 20 && s.e.seeking(*s.of(a)) >= 0; ++k) play(0.1);     // en hårt belastad dator
         CHECK(s.of(a)->state == RunState::Paused && std::abs(s.of(a)->elapsed(s.e.now()) - 2) < 0.01 && s.of(a)->out_gain > 0.99);
         s.e.toggle_pause(s.of(a)); play(0.1);
         CHECK(s.of(a)->elapsed(s.e.now()) > 2.05 && s.of(a)->elapsed(s.e.now()) < 2.3);

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 # Versionen står bara här. Programmet, .exe-filens egenskaper och zip-filens namn hämtar den härifrån,
 # och paketeringen stannar om website/info.json har en annan version.
-project(WLCue VERSION 0.5.2 LANGUAGES C CXX)
+project(WLCue VERSION 0.11.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -115,6 +115,7 @@ add_executable(wlcue
     src/app.cpp
     src/triggers.cpp
     src/media/video_source.cpp
+    src/media/unpack.cpp
     src/media/audio_source.cpp
     src/media/cleanup.cpp
     src/media/probe.cpp
@@ -122,6 +123,8 @@ add_executable(wlcue
     src/io/ndi.cpp
     src/io/decklink.cpp
     src/render/gpu.cpp
+    src/render/mapped_memory.cpp
+    src/render/cards.cpp
     src/render/text_raster.cpp
     src/render/outputs.cpp
     src/render/window_present.cpp
@@ -129,6 +132,7 @@ add_executable(wlcue
     src/show/workspace.cpp
     src/show/mapping.cpp
     src/show/engine.cpp
+    src/show/slideshow.cpp
     src/ui/ui.cpp
     src/ui/clip_view.cpp
     src/ui/mapping_window.cpp
@@ -136,6 +140,7 @@ add_executable(wlcue
     src/ui/logo.cpp
     src/ui/dialogs.cpp
     src/perf/perf_monitor.cpp
+    src/perf/capacity.cpp
     src/control/control_server.cpp
     src/control/remote.cpp
     src/control/midi.cpp
@@ -143,6 +148,10 @@ add_executable(wlcue
     src/convert/converter.cpp
     src/convert/process.cpp
     src/convert/worker.cpp
+    src/sync/files.cpp
+    src/sync/group.cpp
+    src/sync/link.cpp src/sync/changes.cpp
+    src/ui/computers_window.cpp
     ${IMGUI_DIR}/imgui.cpp
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_tables.cpp
@@ -197,6 +206,7 @@ add_executable(wlcue-model-test
     src/control/midi.cpp
     src/show/cue.cpp
     src/show/mapping.cpp
+    src/show/slideshow.cpp
     src/show/workspace.cpp)
 target_include_directories(wlcue-model-test PRIVATE src ${json_SOURCE_DIR}/include)
 enable_testing()
@@ -208,8 +218,10 @@ add_executable(wlcue-engine-test
     src/show/cue.cpp
     src/show/workspace.cpp
     src/show/engine.cpp
+    src/show/slideshow.cpp
     src/audio/mixer.cpp
     src/media/video_source.cpp
+    src/media/unpack.cpp
     src/media/audio_source.cpp
     src/media/cleanup.cpp
     src/media/probe.cpp
@@ -217,6 +229,27 @@ add_executable(wlcue-engine-test
 target_include_directories(wlcue-engine-test PRIVATE src third_party/ndi ${json_SOURCE_DIR}/include)
 target_link_libraries(wlcue-engine-test PRIVATE wlcue-codec PkgConfig::FFMPEG PkgConfig::SDL2 ${CMAKE_DL_LIBS})
 add_test(NAME wlcue-engine-test COMMAND wlcue-engine-test)
+
+# Test av länken mellan flera datorer: klockan, godkännandet och filerna.
+add_executable(wlcue-group-test tests/group_test.cpp src/sync/files.cpp src/sync/group.cpp src/control/control_server.cpp)
+target_include_directories(wlcue-group-test PRIVATE src ${json_SOURCE_DIR}/include)
+target_compile_definitions(wlcue-group-test PRIVATE WLCUE_VERSION="${PROJECT_VERSION}")
+target_link_libraries(wlcue-group-test PRIVATE wlcue-codec)
+if(WIN32)
+    target_link_libraries(wlcue-group-test PRIVATE ws2_32 iphlpapi)
+endif()
+add_test(NAME wlcue-group-test COMMAND wlcue-group-test)
+
+# Test av ändringar från en extra dator.
+add_executable(wlcue-changes-test tests/changes_test.cpp src/sync/changes.cpp)
+target_include_directories(wlcue-changes-test PRIVATE src ${json_SOURCE_DIR}/include)
+add_test(NAME wlcue-changes-test COMMAND wlcue-changes-test)
+
+# Test av uppackningen direkt till grafikkortets minne.
+add_executable(wlcue-unpack-test tests/unpack_test.cpp src/media/unpack.cpp)
+target_include_directories(wlcue-unpack-test PRIVATE src)
+target_link_libraries(wlcue-unpack-test PRIVATE wlcue-codec)
+add_test(NAME wlcue-unpack-test COMMAND wlcue-unpack-test)
 
 # Test av NDI och DeckLink. DeckLink körs mot ett låtsat kort (Linux och Mac), NDI hoppas över om runtimen inte finns.
 add_executable(wlcue-io-test tests/io_test.cpp src/io/ndi.cpp src/io/decklink.cpp)

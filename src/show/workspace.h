@@ -31,6 +31,11 @@ struct Workspace {
     std::string next_number() const;
     bool remove(uint32_t id);
     CuePtr duplicate(uint32_t id);
+    // Urklipp: cuerna som text, med hela sökvägar, så att de går att klistra in i en annan visning. 'show' är visningens märke.
+    std::string copy(const std::vector<CuePtr>& cues, const std::string& show) const;
+    static bool can_paste(const std::string& text);
+    // Nya cuer ur texten, med egna id och nummer, som ännu inte ligger i någon lista. Tom = texten är inte cuer.
+    std::vector<CuePtr> paste(const std::string& text, const std::string& show);
     std::string label(uint32_t id) const; // "3 · Intro" för fade- och stopp-mål
 
     // Sökvägar: absolut i minnet, relativ till arbetsfilen på disk när filen ligger under samma mapp.

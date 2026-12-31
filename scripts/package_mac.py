@@ -149,6 +149,8 @@ for file in glob.glob(os.path.join(app, "Contents", "Frameworks", "*")):
     run("codesign", "--force", "--sign", "-", file)
 run("codesign", "--force", "--sign", "-", app)
 run("codesign", "--verify", "--deep", "--strict", app)
+# Bygget byter bara filer inuti programmet, så dess eget datum kan vara dagar gammalt. Dock och Finder ser då inte att ikonen är ny.
+os.utime(app)
 
 os.symlink("/Applications", os.path.join(disk, "Applications"))
 shutil.copytree(os.path.join(ROOT, "examples"), os.path.join(disk, "Examples"))

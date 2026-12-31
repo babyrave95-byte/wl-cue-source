@@ -5,9 +5,11 @@
 #include "control/midi.h"
 #include "control/remote.h"
 #include "convert/converter.h"
+#include "perf/capacity.h"
 #include "perf/perf_monitor.h"
 #include "media/probe.h"
 #include "render/outputs.h"
+#include "sync/link.h"
 #include "show/engine.h"
 #include "show/workspace.h"
 #include <SDL.h>
@@ -31,8 +33,17 @@ struct App {
     std::unique_ptr<show::Engine> engine;
     render::Outputs outputs;
     perf::Monitor perf;
+    perf::CapacityTest capacity;         // hur många WLC1-filmer datorn klarar
+    void update_capacity();
     control::Remote remote;              // länken till Companion
     control::Countdown countdown;        // nedräkningen till WL TIMER
+    netsync::Link sync;                  // flera datorer i samma visning
+    std::string clock_log;               // --clock-log: datorns klocka, visningens klocka och det som visas, varje bildruta
+    std::string sync_file;               // --computers: egna inställningar för det i tester
+    bool sync_window = false;
+    bool locked() const { return sync.following() && !sync.controls(); }     // följare: visningen ändras på huvuddatorn
+    void set_live(bool on);              // även från en extra dator som styr
+    void replace_show(const std::string& json);    // hela visningen byts, med ett ångra-steg
     int countdown_port = 0;              // --countdown-port: samma sak för den
     convert::Converter converter;        // konvertering till WLC1 i bakgrunden
     control::MidiIn midi;
@@ -52,6 +63,7 @@ struct App {
     std::set<uint32_t> picked;           // alla markerade cuer, även 'selected'
     std::vector<uint32_t> rows;          // raderna som syns i listan, uppifrån
     std::vector<std::string> undo, redo; // ögonblicksbilder av arbetsfilen (JSON)
+    uint64_t edits = 0;                  // ökar vid varje ändring av visningen
     std::string undo_pending;            // läge innan en pågående ändring (t.ex. ett reglage som dras)
     bool perf_open = false;
     bool outputs_window = false;
@@ -95,6 +107,9 @@ struct App {
     void save_convert_settings();
     void delete_selected();
     void duplicate_selected();
+    void copy_selected();
+    void paste();
+    std::string show_mark() const;       // skiljer den öppna visningen från andra, i urklipp
     void group_selected();
     void move_selected(int delta);
     void panic();
@@ -107,6 +122,7 @@ struct App {
     void checkpoint();                   // spara ett ångra-steg före en ändring
     void begin_edit();                   // början på en ändring som pågår över flera bildrutor
     void end_edit();
+    void end_edit_quietly() { undo_pending.clear(); }
     void do_undo();
     void do_redo();
     void set_status(const std::string& s);
@@ -122,6 +138,8 @@ struct App {
     struct Step { double at; std::string what, value; };
     std::vector<Step> selftest_script;
     size_t selftest_step = 0;
+    std::string selftest_listen;     // fil där ett prov skriver fler rader (utan tid) medan programmet går
+    size_t selftest_heard = 0;
     void run_script(double t);
     std::string ui_shot;                 // spara kontrollfönstret hit efter den här bildrutan
     int selftest_result = 0;

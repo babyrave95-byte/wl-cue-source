@@ -1,9 +1,12 @@
 #include "render/outputs.h"
+#include "render/mapped_memory.h"
+#include "show/slideshow.h"
 #include "render/text_raster.h"
 #include "io/decklink.h"
 #include "io/ndi.h"
 #include "ui/logo.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -33,21 +36,26 @@ bool Outputs::init(SDL_GLContext ctx) {
     query_ok_ = true;
 #endif
     if (query_ok_) glGenQueries(2, query_);
+    mapped_memory().init();
     return true;
 }
 
 void Outputs::shutdown() {
     clear_still();
+    speed_test(nullptr, 0);
     close_sinks();
     close_windows();
     for (auto& [k, l] : layers_) l.pic.release();
     layers_.clear();
+    for (auto& c : coming_) c.pic.release();
+    coming_.clear();
     for (auto& t : targets_) painter.free_target(t);
     targets_.clear();
     for (auto& d : delayed_) free_delayed(d);
     delayed_.clear();
     for (auto& t : mix_) painter.free_target(t);
     mix_.clear();
+    mapped_memory().shutdown();
     painter.shutdown();
 }
 
@@ -58,6 +66,22 @@ static uint32_t text_hash(const show::Cue& c) {
     uint32_t h = 2166136261u;
     for (unsigned char ch : key) { h ^= ch; h *= 16777619u; }
     return h ? h : 1;
+}
+
+void Outputs::feed_coming(const show::Engine& engine) {
+    for (auto& c : coming_) c.wanted = false;
+    for (const auto& f : engine.coming_stills()) {
+        if (f->is_wlc1_buffer) continue;
+        auto it = std::find_if(coming_.begin(), coming_.end(), [&](const Coming& c) { return c.frame == f; });
+        if (it == coming_.end()) { coming_.emplace_back(); it = coming_.end() - 1; it->frame = f; }
+        it->wanted = true;
+    }
+    for (auto it = coming_.begin(); it != coming_.end();) {
+        if (!it->wanted) { it->pic.release(); it = coming_.erase(it); }
+        else ++it;
+    }
+    for (auto& c : coming_)
+        if (!c.ready) { c.ready = c.pic.feed(*c.frame, 2 << 20); break; }
 }
 
 void Outputs::render(show::Workspace& ws, show::Engine& engine) {
@@ -73,6 +97,7 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
     }
     if (query_ok_) glBeginQuery(GL_TIME_ELAPSED, query_[query_turn_]);
 
+    mapped_memory().tick(engine.now(), !layers_.empty());
     for (auto& [k, l] : layers_) l.seen = false;
     // Nya bilder till grafikkortet, i tre steg så att alla lagers kopiering kan göras parallellt:
     // mappa buffertarna, kopiera (flera trådar), avkoda till texturerna.
@@ -105,7 +130,13 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
                 l.text_hash = h;
             }
         } else if (i->pending_frame) {
-            uploads.push_back({&l, std::move(const_cast<show::Instance&>(*i).pending_frame)});
+            media::FramePtr f = std::move(const_cast<show::Instance&>(*i).pending_frame);
+            if (f->still && !f->is_wlc1_buffer) {
+                l.pic.release();
+                const auto it = std::find_if(coming_.begin(), coming_.end(), [&](const Coming& c) { return c.frame == f; });
+                if (it != coming_.end()) { l.pic = it->pic; coming_.erase(it); }
+                while (!l.pic.valid) l.pic.feed(*f, SIZE_MAX / 2);       // resten, om den inte hann fram
+            } else uploads.push_back({&l, std::move(f)});
         }
         items.push_back({i.get(), &l});
     }
@@ -119,6 +150,7 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
         if (!it->second.seen) { it->second.pic.release(); it = layers_.erase(it); }
         else ++it;
     }
+    feed_coming(engine);
     std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { 
         return a.inst->cue->layer != b.inst->cue->layer ? a.inst->cue->layer < b.inst->cue->layer : a.inst->order < b.inst->order;
     });
@@ -165,7 +197,7 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
         auto draw = [&](const Item& it, float amount, bool add) {
             const show::Cue& c = *it.inst->cue;
             const Picture& p = it.layer->pic;
-            float w = float(p.width), h = float(p.height);
+            float w = float(p.shown_width()), h = float(p.shown_height());
             const float ow = float(t.w), oh = float(t.h);
             switch (c.fit) {
                 case show::Fit::Fit: { const float s = std::min(ow / w, oh / h); w *= s; h *= s; break; }
@@ -173,14 +205,30 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
                 case show::Fit::Stretch: w = ow; h = oh; break;
                 case show::Fit::Native: break;
             }
+            const show::Instance& in = *it.inst;
+            show::SlideBox slide;
+            const bool sliding = in.slideshow && c.type != show::CueType::Text;     // en text i ett bildspel ligger där den ställts
+            if (sliding) {
+                const double len = in.action_length();
+                show::Slide s;
+                s.picture = double(p.shown_width()) / p.shown_height();
+                s.mate = in.mate;
+                s.slot = in.slot;
+                s.seed = in.slide;
+                s.progress = len > 0 ? in.elapsed(engine.now()) / len : 0;
+                slide = show::slide_box(s, in.slide_fit, c.type == show::CueType::Image ? in.slide_zoom : 0, out.width, out.height);
+                w = float(slide.w);
+                h = float(slide.h);
+            }
             if (c.type == show::CueType::Text && c.fit != show::Fit::Native) { w = float(p.width); h = float(p.height); }
             w *= float(it.inst->live.scale);
             h *= float(it.inst->live.scale);
             Quad q;
             q.w = w;
             q.h = h;
-            q.x = (ow - w) * 0.5f + float(it.inst->live.pos_x);
-            q.y = (oh - h) * 0.5f - float(it.inst->live.pos_y);
+            q.x = (ow - w) * 0.5f + float(slide.x) * float(it.inst->live.scale) + float(it.inst->live.pos_x);
+            q.y = (oh - h) * 0.5f + float(slide.y) * float(it.inst->live.scale) - float(it.inst->live.pos_y);
+            q.soft = sliding;
             q.rotation = float(it.inst->live.rotation);
             q.opacity = float(it.inst->out_opacity) * amount;
             painter.draw(p, q, t.w, t.h, add);
@@ -206,9 +254,11 @@ void Outputs::render(show::Workspace& ws, show::Engine& engine) {
             glViewport(0, 0, t.w, t.h);
             glClearColor(0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
-            for (; k < layer.size(); ++k) {
+            for (size_t first = k; k < layer.size(); ++k) {
                 const float x = float(layer[k].inst->mix);
-                if (x < 1) painter.dim(1 - x, t.w, t.h);
+                // Två bilder bredvid varandra i ett bildspel är en och samma övergång.
+                const bool with_last = k > first && layer[k].inst->slide && layer[k].inst->slide == layer[k - 1].inst->slide;
+                if (x < 1 && !with_last) painter.dim(1 - x, t.w, t.h);
                 draw(layer[k], x, x < 1);
             }
             glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
@@ -267,6 +317,35 @@ void Outputs::delay(show::Workspace& ws) {
 void Outputs::set_live(bool live) {
     live_ = live;
     if (!live) close_windows();       // NDI och DeckLink följer med i nästa send()
+}
+
+double Outputs::speed_test(const media::FramePtr& f, int n) {
+    if (!f || n <= 0) {
+        for (auto& p : speed_) p.release();
+        speed_.clear();
+        painter.free_target(speed_target_);
+        speed_target_ = Painter::Target{};
+        return 0;
+    }
+    if (int(speed_.size()) < n) speed_.resize(size_t(n));
+    painter.ensure_target(speed_target_, 3840, 2160);
+    glFinish();
+    const auto t = std::chrono::steady_clock::now();
+    copies_.clear();
+    for (int i = 0; i < n; ++i) speed_[size_t(i)].begin_upload(*f, copies_);
+    copy_pool_.run(copies_);
+    glBindFramebuffer(GL_FRAMEBUFFER, speed_target_.fbo);
+    glViewport(0, 0, 3840, 2160);
+    for (int i = 0; i < n; ++i) {
+        speed_[size_t(i)].end_upload(*f);
+        Quad q;
+        q.w = 3840;
+        q.h = 2160;
+        painter.draw(speed_[size_t(i)], q, 3840, 2160);
+    }
+    glFinish();
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 }
 
 GLuint Outputs::still(const media::VideoFrame* f, int w, int h) {

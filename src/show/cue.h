@@ -18,8 +18,10 @@ enum class GroupMode {
     Playlist,                            // en i taget, med egen övergång och slinga
     FirstEnter,                          // första cuen startar, och standby går in i gruppen
     FirstNext,                           // första cuen startar, och standby går förbi gruppen
-    Random                               // en slumpvis vald cue startar, och standby går förbi gruppen
+    Random,                              // en slumpvis vald cue startar, och standby går förbi gruppen
+    Slideshow                            // som en spellista med bara bilderna och filmerna, anpassade till utgången och i rörelse
 };
+enum class SlideFit { Auto, Whole, Fill };                    // Auto = fyll när nästan inget försvinner, annars hela bilden
 // Vad som händer med det som redan spelar när cuen startar. Bild: samma utgång och lager. Ljud: andra ljud-cuer.
 enum class Join { Default, Crossfade, Above, Below };         // Default = visningens inställning
 enum class SecondTrigger { StartAgain, Nothing, Stop, StopNow, Restart };   // cuen startas medan den redan spelar
@@ -131,6 +133,11 @@ struct Cue {
     bool playlist_loop = false;
     double playlist_fade = 1.0;          // övergången mellan cuerna i en spellista
     double playlist_still = 5.0;         // så länge visas en bild, text eller NDI utan egen längd
+    bool slide_random = false;           // bildspel: ny slumpad ordning varje varv
+    bool slide_pairs = true;             // två stående bilder bredvid varandra (eller två liggande ovanpå varandra på en stående utgång)
+    double slide_zoom = 0.1;             // så mycket växer eller krymper bilden medan den visas, 0 = står still
+    SlideFit slide_fit = SlideFit::Auto;
+    bool runs_itself() const { return type == CueType::Group && (group_mode == GroupMode::Playlist || group_mode == GroupMode::Slideshow); }
 };
 using CuePtr = std::shared_ptr<Cue>;
 
@@ -207,6 +214,7 @@ bool clock_from_text(const std::string& s, int& seconds_of_day);     // "20:00" 
 std::string midi_text(const MidiTrigger& t);
 
 double db_to_gain(double db);
+bool same_file(const std::string& a, const std::string& b);   // samma sökväg, även om den är skriven på olika sätt (/ och \ på Windows)
 double gain_to_db(double gain);
 double apply_curve(Curve c, double x);   // 0..1 -> 0..1
 

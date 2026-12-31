@@ -1,3 +1,5 @@
+#include "render/cards.h"
+#include <map>
 #include "ui/ui.h"
 #include "app.h"
 #include "io/decklink.h"
@@ -9,6 +11,7 @@
 #include "ui/dialogs.h"
 #include "ui/keys.h"
 #include "ui/logo.h"
+#include "ui/computers_window.h"
 #include "ui/mapping_window.h"
 #include "show/mapping.h"
 #include "ui/theme.h"
@@ -220,7 +223,7 @@ void draw_header(App& app) {
     else ImGui::TextColored(color::standby, "STANDBY");
     ImGui::PushFont(font_big);
     if (next) ImGui::TextUnformatted(((next->number.empty() ? "" : next->number + "   ") + next->name).c_str());
-    else ImGui::TextDisabled(app.ws.cues().empty() ? "Drop media files here to make cues" : "End of cue list");
+    else ImGui::TextDisabled(app.ws.cues().empty() ? app.locked() ? "Waiting for the show" : "Drop media files here to make cues" : "End of cue list");
     ImGui::PopFont();
     if (next && !next->notes.empty()) {
         std::string first = next->notes.substr(0, next->notes.find('\n'));
@@ -420,6 +423,19 @@ void draw_list_sizes(App& app) {
 
 // ---------- cuelistan ----------
 
+// Ligger det kopierade cuer i urklipp? Frågas högst två gånger i sekunden, bara medan en meny är öppen.
+bool can_paste() {
+    static double asked = -10;
+    static bool yes = false;
+    if (ImGui::GetTime() - asked > 0.5) {
+        asked = ImGui::GetTime();
+        char* text = SDL_GetClipboardText();
+        yes = text && show::Workspace::can_paste(text);
+        SDL_free(text);
+    }
+    return yes;
+}
+
 const char* group_mode_name(show::GroupMode m) {
     switch (m) {
         case show::GroupMode::Together: return "All at the same time";
@@ -427,6 +443,7 @@ const char* group_mode_name(show::GroupMode m) {
         case show::GroupMode::FirstEnter: return "First cue, then step through";
         case show::GroupMode::FirstNext: return "First cue only";
         case show::GroupMode::Random: return "One at random";
+        case show::GroupMode::Slideshow: return "Slideshow";
     }
     return "";
 }
@@ -487,6 +504,8 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
             if (color_buttons(app, rgb)) { set_color(app, rgb); ImGui::CloseCurrentPopup(); }
             ImGui::EndMenu();
         }
+        if (ImGui::MenuItem("Copy", keys("Ctrl+C"))) app.copy_selected();
+        if (ImGui::MenuItem("Paste after", keys("Ctrl+V"), false, can_paste())) after_list.push_back([&app] { app.paste(); });
         if (ImGui::MenuItem("Duplicate", keys("Ctrl+D"))) after_list.push_back([&app] { app.duplicate_selected(); });
         if (ImGui::MenuItem("Put in a group", keys("Ctrl+G"))) after_list.push_back([&app] { app.group_selected(); });
         if (app.ws.lists.size() > 1 && ImGui::BeginMenu("Move to list")) {
@@ -578,7 +597,7 @@ void draw_cue_row(App& app, const CuePtr& c, int depth, int& row) {
     // Mål / fil
     ImGui::TableSetColumnIndex(3);
     if (c->type == CueType::Group) {
-        ImGui::TextDisabled("%s%s", group_mode_name(c->group_mode), c->group_mode == show::GroupMode::Playlist && c->playlist_loop ? ", loop" : "");
+        ImGui::TextDisabled("%s%s%s", group_mode_name(c->group_mode), c->group_mode == show::GroupMode::Slideshow && c->slide_random ? ", random order" : "", c->runs_itself() && c->playlist_loop ? ", loop" : "");
     } else if (c->type == CueType::Stop && c->stop_mode == show::StopMode::All) {
         ImGui::TextDisabled("Everything");
     } else if (show::uses_target(*c)) {
@@ -687,7 +706,7 @@ void draw_cue_list(App& app, ImVec2 size) {
     ImGui::PopFont();
     if (app.ws.cues().empty()) {
         const ImVec2 avail = ImGui::GetWindowSize();
-        const char* hint = "Drag video, audio or image files here, or drag an empty cue from the buttons above.";
+        const char* hint = app.locked() ? "" : "Drag video, audio or image files here, or drag an empty cue from the buttons above.";
         ImGui::SetCursorPos(ImVec2((avail.x - ImGui::CalcTextSize(hint).x) * 0.5f, avail.y * 0.45f));
         ImGui::TextDisabled("%s", hint);
     }
@@ -783,7 +802,7 @@ void draw_previews(App& app, ImVec2 size) {
     ImGui::SameLine();
     bool live = app.outputs.live();
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - 140 * app.ui_scale);
-    if (ImGui::Checkbox("Live on screens", &live)) app.outputs.set_live(live);
+    if (ImGui::Checkbox("Live on screens", &live)) app.set_live(live);
     tooltip(keys("Open the output windows on their screens (Ctrl+L). Off = preview only."));
     ImGui::Separator();
     const float w = ImGui::GetContentRegionAvail().x;
@@ -887,20 +906,52 @@ void draw_group(App& app, EditScope& e, Cue& c) {
         {GroupMode::FirstNext, "The first cue, and goes past the group", "Standby moves to the cue after the group. The other cues inside start only with auto-continue or auto-follow."},
         {GroupMode::Together, "All cues at the same time", "Every cue inside starts at once, each with its own pre-wait."},
         {GroupMode::Playlist, "A playlist, one cue after another", "The cues play in order by themselves. Pre-wait works, but Continue on the cues inside is not used."},
-        {GroupMode::Random, "One cue at random", "Every cue plays once before any of them comes back. Standby moves to the cue after the group."}};
+        {GroupMode::Random, "One cue at random", "Every cue plays once before any of them comes back. Standby moves to the cue after the group."},
+        {GroupMode::Slideshow, "A slideshow of the pictures and videos", "Pictures, videos, text and NDI in the group are shown one after another, sized for the output. The Fit setting on those cues is not used, and other cues in the group are skipped."}};
     const char *name = "", *help = "";
     for (const auto& m : modes) if (m.mode == c.group_mode) { name = m.name; help = m.help; }
     if (ImGui::BeginCombo("##gmode", name)) {
-        for (const auto& m : modes) if (ImGui::Selectable(m.name, m.mode == c.group_mode)) { app.checkpoint(); c.group_mode = m.mode; e.changed = true; }
+        for (const auto& m : modes) if (ImGui::Selectable(m.name, m.mode == c.group_mode)) {
+            app.checkpoint();
+            if (m.mode == GroupMode::Slideshow && c.group_mode != m.mode) c.playlist_loop = true;     // ett bildspel går oftast runt
+            c.group_mode = m.mode;
+            e.changed = true;
+        }
         ImGui::EndCombo();
     }
-    if (c.group_mode == GroupMode::Playlist) {
+    if (c.runs_itself()) {
+        const bool slides = c.group_mode == GroupMode::Slideshow;
+        if (slides) {
+            label_column("Order");
+            int order = c.slide_random;
+            ImGui::SetNextItemWidth(330 * s);
+            const char* orders[] = {"As in the list", "Random, new each time around"};
+            e.track(ImGui::Combo("##order", &order, orders, 2));
+            c.slide_random = order == 1;
+        }
         label_column("Loop");
         e.track(ImGui::Checkbox("Start again after the last cue", &c.playlist_loop));
         field_seconds(e, "Fade between", c.playlist_fade, 600);
         tooltip("The crossfade between the cues in this group. 0 = cut.");
         field_seconds(e, "Show pictures for", c.playlist_still, 36000);
         tooltip("For images, text and NDI that have no duration of their own");
+        if (slides) {
+            label_column("Zoom");
+            float zoom = float(c.slide_zoom * 100);
+            ImGui::SetNextItemWidth(120);
+            e.track(ImGui::DragFloat("##zoom", &zoom, 0.2f, 0.0f, 50.0f, zoom > 0 ? "%.0f %%" : "Off"));
+            c.slide_zoom = std::clamp(double(zoom) / 100, 0.0, 1.0);
+            tooltip("Pictures slowly move closer or further away while they are shown. Videos stand still.");
+            label_column("Size");
+            int fit = int(c.slide_fit);
+            ImGui::SetNextItemWidth(330 * s);
+            const char* fits[] = {"Automatic: fill when little is cut off", "Always the whole picture", "Always fill the output"};
+            e.track(ImGui::Combo("##slidefit", &fit, fits, 3));
+            c.slide_fit = show::SlideFit(fit);
+            label_column("Side by side");
+            e.track(ImGui::Checkbox("Show two tall pictures together", &c.slide_pairs));
+            tooltip("Two pictures that leave much of the output empty share it. In list order they must be next to each other in the list.\nOn a tall output two wide pictures are placed one above the other.");
+        }
     }
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0);
@@ -940,6 +991,7 @@ void apply_to_others(App& app, const Cue& before, const Cue& now) {
     EACH(fit); EACH(scale); EACH(pos_x); EACH(pos_y); EACH(rotation); EACH(duration); EACH(join); EACH(crossfade_time); EACH(loops); EACH(hold_last_frame);
     EACH(second); EACH(stop_others); EACH(stop_others_time); EACH(duck); EACH(duck_db); EACH(duck_time); EACH(font); EACH(font_size); EACH(text_align);
     EACH(fade_time); EACH(curve); EACH(wait_time); EACH(group_mode); EACH(playlist_loop); EACH(playlist_fade); EACH(playlist_still);
+    EACH(slide_random); EACH(slide_pairs); EACH(slide_zoom); EACH(slide_fit);
 #undef EACH
     for (int k = 0; k < 4; ++k) {
         if (before.text_color[k] != now.text_color[k]) for (auto& o : others) o->text_color[k] = now.text_color[k];
@@ -1575,9 +1627,11 @@ void draw_outputs_window(App& app) {
             auto& out = app.ws.outputs[o];
             ImGui::PushID(int(o));
             ImGui::SeparatorText(out.name.c_str());
+            ImGui::BeginDisabled(app.locked());
             label_column("Name");
             ImGui::SetNextItemWidth(220);
             e.track(input_text("##name", out.name));
+            ImGui::EndDisabled();
             label_column("Screen");
             if (out.stage) {
                 if (ImGui::Button("Map to screens…")) { app.mapping_output = int(o); app.mapping_window = true; }
@@ -1596,15 +1650,28 @@ void draw_outputs_window(App& app) {
                     if (ImGui::Selectable(n.c_str(), out.display == d.index)) {
                         app.checkpoint();
                         out.display = d.index;
-                        if (d.index != 0) { out.width = d.w; out.height = d.h; }
+                        if (d.index != 0 && !app.sync.following()) { out.width = d.w; out.height = d.h; }
                     }
                 }
                 ImGui::EndCombo();
             }
+            if (!out.stage && out.display >= 0 && out.display < int(disp.size())) {
+                static std::map<int, std::string> card;      // slås upp ibland, inte varje bildruta
+                static double looked = -100;
+                if (ImGui::GetTime() - looked > 2) { looked = ImGui::GetTime(); card.clear(); for (const auto& d : disp) card[d.index] = render::card_of_screen(d.x, d.y, d.w, d.h); }
+                if (const std::string& on = card[out.display]; render::other_card(app.gl_renderer, on)) {
+                    label_column("");
+                    ImGui::PushStyleColor(ImGuiCol_Text, color::standby);
+                    ImGui::TextWrapped("This screen is connected to %s, but WL Cue uses %s. Heavy videos play better on a screen connected to the same card.", on.c_str(), app.gl_renderer.substr(0, app.gl_renderer.find('/')).c_str());
+                    ImGui::PopStyleColor();
+                }
+            }
             label_column("Resolution");
             int res[2] = {out.width, out.height};
             ImGui::SetNextItemWidth(220);
+            ImGui::BeginDisabled(app.locked());
             e.track(ImGui::InputInt2("##res", res));
+            ImGui::EndDisabled();
             out.width = std::clamp(res[0], 16, 16384);
             out.height = std::clamp(res[1], 16, 16384);
             label_column("Window");
@@ -1645,7 +1712,7 @@ void draw_outputs_window(App& app) {
             if (app.ws.outputs.size() > 1) {
                 ImGui::NewLine();
                 ImGui::SameLine(ImGui::GetWindowWidth() - 90 * app.ui_scale);
-                if (ImGui::SmallButton("Remove")) {
+                if (!app.locked() && ImGui::SmallButton("Remove")) {
                     app.checkpoint();
                     show::remove_output(app.ws, o);
                     ImGui::PopID();
@@ -1655,6 +1722,8 @@ void draw_outputs_window(App& app) {
             ImGui::PopID();
         }
         ImGui::Spacing();
+        if (app.sync.following()) ImGui::TextDisabled("Screen, window, delay, NDI and DeckLink are set for this computer. The rest comes from the main computer.");
+        ImGui::BeginDisabled(app.locked());
         if (ImGui::Button("Add output")) {
             app.checkpoint();
             show::Output out;
@@ -1666,6 +1735,7 @@ void draw_outputs_window(App& app) {
         ImGui::SameLine();
         if (ImGui::Button("Add virtual output")) new_virtual_output(app);
         tooltip("One large picture that is spread over several screens");
+        ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::TextDisabled("%d screen(s) connected", int(disp.size()));
     }
@@ -1756,7 +1826,7 @@ void draw_convert_window(App& app) {
     const auto items = app.converter.items();
     if (items.empty()) { app.convert_window = false; return; }
     int asking = 0, waiting = 0, finished = 0;
-    double seconds = 0, bytes = 0, before = 0;      // before: det som redan står i kön
+    double seconds = 0, bytes = 0, original = 0, before = 0;      // before: det som redan står i kön
     bool all_known = true, unknown = false;
     for (const auto& i : items) {
         if (i.state == State::Asking) {
@@ -1765,13 +1835,14 @@ void draw_convert_window(App& app) {
             all_known = all_known && i.seconds >= 0;
             seconds += std::max(0.0, i.seconds);
             bytes += std::max(0.0, i.bytes);
+            original += i.original_bytes;
         } else if (i.state == State::Queued || i.state == State::Running) { ++waiting; before += std::max(0.0, i.seconds); }
         else ++finished;
     }
     const float s = app.ui_scale;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(680 * s, 0));
+    ImGui::SetNextWindowSize(ImVec2(760 * s, 0));
     if (ImGui::Begin("Convert to WLC1", &app.convert_window, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
         if (asking) {
             ImGui::Text("Convert %s to WLC1?", asking == 1 ? "this video" : (std::to_string(asking) + " videos").c_str());
@@ -1781,10 +1852,11 @@ void draw_convert_window(App& app) {
         }
         const float line = ImGui::GetFrameHeightWithSpacing();
         const float h = std::min(float(items.size()) + 1.2f, 9.0f) * line;
-        if (ImGui::BeginTable("files", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH, ImVec2(0, h))) {
+        if (ImGui::BeginTable("files", 5, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_BordersInnerH, ImVec2(0, h))) {
             ImGui::TableSetupScrollFreeze(0, 1);
             ImGui::TableSetupColumn("File", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed, 210 * s);
+            ImGui::TableSetupColumn("Original size", ImGuiTableColumnFlags_WidthFixed, 95 * s);
             ImGui::TableSetupColumn("New size", ImGuiTableColumnFlags_WidthFixed, 80 * s);
             ImGui::TableSetupColumn("##stop", ImGuiTableColumnFlags_WidthFixed, 60 * s);
             ImGui::TableHeadersRow();
@@ -1816,8 +1888,10 @@ void draw_convert_window(App& app) {
                     case State::Canceled: ImGui::TextDisabled("canceled, original kept"); break;
                 }
                 ImGui::TableSetColumnIndex(2);
-                if (i.bytes > 0 && i.state != State::Failed && i.state != State::Canceled) ImGui::TextUnformatted(file_size(i.bytes).c_str());
+                if (i.original_bytes > 0) ImGui::TextUnformatted(file_size(i.original_bytes).c_str());
                 ImGui::TableSetColumnIndex(3);
+                if (i.bytes > 0 && i.state != State::Failed && i.state != State::Canceled) ImGui::TextUnformatted(file_size(i.bytes).c_str());
+                ImGui::TableSetColumnIndex(4);
                 if ((i.state == State::Queued || i.state == State::Running) && ImGui::SmallButton("Cancel")) app.converter.cancel(i.id);
                 ImGui::PopID();
             }
@@ -1830,7 +1904,7 @@ void draw_convert_window(App& app) {
             ImGui::SetNextItemWidth(220);
             if (ImGui::Combo("##quality", &q, levels, 4)) { app.converter.set_quality(q + 1); app.save_convert_settings(); }
             if (all_known) {
-                ImGui::Text("Total: %s, %s", about_time(seconds).c_str(), file_size(bytes).c_str());
+                ImGui::Text("Total: %s, from %s to about %s", about_time(seconds).c_str(), file_size(original).c_str(), file_size(bytes).c_str());
                 if (waiting) { ImGui::SameLine(); ImGui::TextDisabled("after the files already waiting (%s)", about_time(before).c_str()); }
             } else ImGui::TextDisabled("%s", unknown ? "The time could not be measured for every file." : "Measuring how fast this computer converts…");
             // Kontrolleras sällan: frågan går till disken.
@@ -1931,6 +2005,23 @@ void draw_settings_window(App& app) {
         if (ImGui::Checkbox("Ask to convert to WLC1 when I add videos", &app.ask_convert)) app.save_convert_settings();
         e.track(ImGui::Checkbox("Wait for the screen refresh (vsync)", &app.ws.settings.vsync));
         ImGui::TextDisabled("GPU: %s", app.gl_renderer.c_str());
+        static const auto all_cards = render::cards();
+        if (all_cards.size() > 1) {
+            static const render::CardChoice at_start = render::card_choice();
+            static render::CardChoice choice = at_start;
+            const char* const names[2] = {"The fastest card (recommended)", "The power saving card"};
+            label_column("Graphics card");
+            ImGui::SetNextItemWidth(300);
+            int pick = int(choice);
+            if (ImGui::Combo("##card", &pick, names, 2)) {
+                if (render::choose_card(render::CardChoice(pick))) choice = render::CardChoice(pick);
+                else app.set_status("Windows did not save the choice of graphics card");
+            }
+            std::string list;
+            for (const auto& c : all_cards) list += (list.empty() ? "" : "\n") + c;
+            tooltip(("Only for this computer. Cards:\n" + list).c_str());
+            if (choice != at_start) ImGui::TextColored(color::standby, "Restart WL Cue to change the graphics card.");
+        }
         ImGui::TextDisabled("OpenGL %s", app.gl_version.c_str());
         ImGui::SeparatorText("NDI");
         std::string why;
@@ -2056,6 +2147,28 @@ void draw_perf(App& app, ImVec2 corner) {
                 std::snprintf(buf, sizeof buf, "%.0f / %.0f MB", s.vram_used_mb, s.vram_budget_mb);
                 perf_row("GPU memory", buf, s.vram_budget_mb > 0 ? float(s.vram_used_mb / s.vram_budget_mb) : 0.0f);
             }
+            const auto& cap = app.capacity.result;
+            if (cap.known) {
+                if (cap.count_clean() < 1) std::snprintf(buf, sizeof buf, "4K50: too slow");
+                else std::snprintf(buf, sizeof buf, "4K50: about %s", cap.text().c_str());
+            } else std::snprintf(buf, sizeof buf, "%s", app.capacity.busy() ? "4K50: measuring..." : "4K50: not measured yet");
+            perf_row("WLC1", buf);
+            if (cap.known && ImGui::IsItemHovered())
+                ImGui::SetTooltip("An estimate for 10 bit 4:2:2 in Standard quality.\nThe low number is for grainy pictures (%.0f MB/s for each video), the high one for clean pictures.\n"
+                                  "The %s sets the limit. The disk reads %.0f MB/s (%s).\n"
+                                  "Measured when nothing is playing. Sound, NDI and other programs can lower the number.",
+                                  cap.film_mb, cap.limit(), cap.disk_mb, cap.volume.c_str());
+            if (cap.known && !app.capacity.busy()) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Again")) app.capacity.again();
+                tooltip("Measure again. Takes a few seconds, and stops if you start a cue.");
+            }
+            if (cap.known && !cap.remote.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, color::standby);
+                perf_row("", (cap.remote + " is on").c_str());
+                ImGui::PopStyleColor();
+                tooltip("Someone is connected to this computer. That takes power from heavy videos. Disconnect before the show.");
+            }
             std::snprintf(buf, sizeof buf, "WL Cue %.0f MB, system %.0f %%", s.ram_mb, s.ram_system_pct);
             perf_row("Memory", buf, float(s.ram_system_pct / 100.0), 0.8f, 0.92f);
             std::snprintf(buf, sizeof buf, "%d voices, %.0f ms, mixer %.1f %%", s.voices, s.audio_latency_ms, s.audio_load);
@@ -2086,6 +2199,7 @@ void draw_status_bar(App& app, float h) {
         const std::string picked = app.picked.size() > 1 ? "  ·  " + std::to_string(app.picked.size()) + " selected" : "";
         ImGui::TextDisabled("%d cues%s  ·  %d output(s)%s", n, lists.c_str(), int(app.ws.outputs.size()), picked.c_str());
     }
+    draw_computers_status(app);
     // Konverteringen syns även när rutan är gömd.
     if (!app.convert_window) {
         int left = 0, failed = 0;
@@ -2122,6 +2236,7 @@ void draw_status_bar(App& app, float h) {
 // ---------- meny och kortkommandon ----------
 
 void request_discard(App& app, App::AfterDiscard what) {
+    if (what != App::AfterDiscard::Quit && app.sync.config().role == netsync::Role::Follower) { app.set_status("Shows are opened on the main computer"); return; }
     if (app.ws.dirty) { app.confirm_discard = true; app.after_discard = what; return; }
     if (what == App::AfterDiscard::New) app.new_workspace();
     else if (what == App::AfterDiscard::Open) {
@@ -2142,21 +2257,28 @@ void step_list(App& app, int by) {
 void draw_menu(App& app) {
     if (!ImGui::BeginMenuBar()) return;
     if (ImGui::BeginMenu("File")) {
+        const bool own = app.sync.config().role != netsync::Role::Follower;     // en extra dator arbetar i huvuddatorns visning
+        ImGui::BeginDisabled(!own);
         if (ImGui::MenuItem("New", keys("Ctrl+N"))) request_discard(app, App::AfterDiscard::New);
         if (ImGui::MenuItem("Open…", keys("Ctrl+O"))) request_discard(app, App::AfterDiscard::Open);
         if (ImGui::MenuItem("Save", keys("Ctrl+S"))) app.save_workspace(false);
         if (ImGui::MenuItem("Save as…", keys("Ctrl+Shift+S"))) app.save_workspace(true);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(app.locked());
         ImGui::Separator();
         if (ImGui::MenuItem("Add media files…", keys("Ctrl+I"))) app.add_files(open_files("Add media", FileFilter::Media, true));
+        ImGui::EndDisabled();
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) app.quit_requested = true;
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Edit")) {
+    if (ImGui::BeginMenu("Edit", !app.locked())) {
         if (ImGui::MenuItem("Undo", keys("Ctrl+Z"), false, !app.undo.empty())) app.do_undo();
         if (ImGui::MenuItem("Redo", keys("Ctrl+Y"), false, !app.redo.empty())) app.do_redo();
         ImGui::Separator();
         const bool sel = app.ws.find(app.selected) != nullptr;
+        if (ImGui::MenuItem("Copy", keys("Ctrl+C"), false, sel)) app.copy_selected();
+        if (ImGui::MenuItem("Paste", keys("Ctrl+V"), false, can_paste())) app.paste();
         if (ImGui::MenuItem("Duplicate", keys("Ctrl+D"), false, sel)) app.duplicate_selected();
         if (ImGui::MenuItem("Put in a group", keys("Ctrl+G"), false, sel)) app.group_selected();
         if (ImGui::MenuItem("Move up", keys("Ctrl+Up"), false, sel)) app.move_selected(-1);
@@ -2171,7 +2293,7 @@ void draw_menu(App& app) {
         }
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Cue")) {
+    if (ImGui::BeginMenu("Cue", !app.locked())) {
         for (const auto& it : NEW_CUES)
             if (ImGui::MenuItem((std::string(type_icon(it.t)) + "  " + it.name).c_str(), keys(it.key))) app.add_cue(it.t);
         ImGui::Separator();
@@ -2179,6 +2301,7 @@ void draw_menu(App& app) {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Show")) {
+        ImGui::BeginDisabled(app.locked());
         if (ImGui::MenuItem("GO", "Space")) app.engine->go();
         if (ImGui::MenuItem("Stop all", "Esc")) app.panic();
         if (ImGui::MenuItem("Pause all", "P")) app.engine->pause_all();
@@ -2198,15 +2321,18 @@ void draw_menu(App& app) {
         ImGui::Separator();
         if (ImGui::MenuItem("Previous cue list", keys("Ctrl+Left"), false, app.ws.lists.size() > 1)) step_list(app, -1);
         if (ImGui::MenuItem("Next cue list", keys("Ctrl+Right"), false, app.ws.lists.size() > 1)) step_list(app, 1);
+        ImGui::EndDisabled();
         ImGui::Separator();
         bool live = app.outputs.live();
-        if (ImGui::MenuItem("Outputs live on screens", keys("Ctrl+L"), &live)) app.outputs.set_live(live);
+        if (ImGui::MenuItem("Outputs live on screens", keys("Ctrl+L"), &live)) app.set_live(live);
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Window")) {
         ImGui::MenuItem("Outputs…", nullptr, &app.outputs_window);
-        ImGui::MenuItem("Mapping…", nullptr, &app.mapping_window);
+        ImGui::MenuItem("Mapping…", nullptr, &app.mapping_window, !app.locked());
         ImGui::MenuItem("Settings…", nullptr, &app.settings_window);
+        ImGui::MenuItem("Computers…", nullptr, &app.sync_window);
+        tooltip("Play the same show on several computers in sync");
         if (ImGui::MenuItem("Conversions…", nullptr, app.convert_window, !app.converter.items().empty())) app.convert_window = true;
         if (ImGui::BeginMenu("Cue list size")) {
             const char* names[LIST_SIZES] = {"Small", "Normal", "Large", "Extra large"};
@@ -2233,6 +2359,11 @@ void handle_keys(App& app) {
         app.panic();
     }
     if (app.confirm_discard || ImGui::GetTopMostPopupModal()) return;
+    if (app.locked()) {
+        if (ctrl && pressed(ImGuiKey_L)) app.set_live(!app.outputs.live());
+        if (ctrl && shift && pressed(ImGuiKey_P)) app.perf_open = !app.perf_open;
+        return;
+    }
     if (const CuePtr c = app.ws.find(app.selected); c && !ctrl && !io.KeyAlt) {
         if (pressed(ImGuiKey_S)) app.stop_selected();
         if (pressed(ImGuiKey_V)) app.start_selected();
@@ -2274,10 +2405,12 @@ void handle_keys(App& app) {
         if (pressed(ImGuiKey_N)) request_discard(app, App::AfterDiscard::New);
         if (pressed(ImGuiKey_Z)) { if (shift) app.do_redo(); else app.do_undo(); }
         if (pressed(ImGuiKey_Y)) app.do_redo();
+        if (pressed(ImGuiKey_C)) app.copy_selected();
+        if (pressed(ImGuiKey_V)) app.paste();
         if (pressed(ImGuiKey_D)) app.duplicate_selected();
         if (pressed(ImGuiKey_G)) app.group_selected();
         if (pressed(ImGuiKey_I)) app.add_files(open_files("Add media", FileFilter::Media, true));
-        if (pressed(ImGuiKey_L)) app.outputs.set_live(!app.outputs.live());
+        if (pressed(ImGuiKey_L)) app.set_live(!app.outputs.live());
         if (shift && pressed(ImGuiKey_P)) app.perf_open = !app.perf_open;
         const CueType keys[] = {CueType::Video, CueType::Audio, CueType::Image, CueType::Text, CueType::Fade,
                                 CueType::Stop, CueType::Group, CueType::Wait, CueType::Memo};
@@ -2317,8 +2450,10 @@ void draw(App& app) {
                                         ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoSavedSettings);
     ImGui::PopStyleVar();
     draw_menu(app);
+    ImGui::BeginDisabled(app.locked());
     draw_header(app);
     draw_quick_row(app);
+    ImGui::EndDisabled();
 
     const float s = app.ui_scale;
     const float status_h = 30 * s;
@@ -2330,18 +2465,22 @@ void draw(App& app) {
 
     ImGui::BeginGroup();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 0));
+    ImGui::BeginDisabled(app.locked());
     draw_list_tabs(app, left_w - 4 * 30 * s - 6 * s);
     ImGui::SameLine(0, 6 * s);
     draw_list_sizes(app);
     ImGui::PopStyleVar();
     draw_cue_list(app, ImVec2(left_w, main_h - inspector_h - 30 * s - ImGui::GetStyle().ItemSpacing.y));
     draw_inspector(app, ImVec2(left_w, inspector_h));
+    ImGui::EndDisabled();
     ImGui::EndGroup();
     ImGui::SameLine();
     ImGui::BeginGroup();
     const float previews_h = main_h * 0.52f;
     draw_previews(app, ImVec2(right_w, previews_h));
+    ImGui::BeginDisabled(app.locked());
     draw_active(app, ImVec2(right_w, main_h - previews_h - ImGui::GetStyle().ItemSpacing.y));
+    ImGui::EndDisabled();
     ImGui::EndGroup();
     draw_status_bar(app, status_h);
     if (const ImGuiPayload* p = ImGui::GetDragDropPayload(); p && p->IsDataType("WLCUE_CUE") && !dragged.empty()) {
@@ -2355,8 +2494,9 @@ void draw(App& app) {
     ImGui::End();
 
     draw_outputs_window(app);
-    draw_mapping_window(app);
+    if (!app.locked()) draw_mapping_window(app);
     draw_settings_window(app);
+    draw_computers_window(app);
     draw_convert_window(app);
     draw_convert_quit(app);
     draw_about(app);

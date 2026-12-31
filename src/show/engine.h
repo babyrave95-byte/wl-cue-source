@@ -7,8 +7,10 @@
 #include "media/audio_source.h"
 #include "media/video_source.h"
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -39,6 +41,13 @@ struct Instance {
     double overlap = 0;                   // >0: startade så långt innan den förra tog slut
     uint64_t follows = 0;                 // i en spellista: cuen som den här tar över efter
     double still = 0;                     // i en spellista: så länge visas en bild utan egen längd
+    // I ett bildspel. Värdena följer gruppens, så att en ändring syns direkt.
+    bool slideshow = false;
+    uint64_t slide = 0;                   // samma siffra = visas bredvid varandra: den förstas serienummer
+    int slot = 0;                         // 1 = den andra av två
+    double mate = 0;                      // den andra bildens bredd genom höjd, 0 = ensam
+    double slide_zoom = 0;
+    SlideFit slide_fit = SlideFit::Auto;
     bool failed = false;                  // gick inte att starta
     int64_t order = 0;                    // ordningen inom lagret, högre ligger överst
 
@@ -57,6 +66,12 @@ struct Instance {
     uint32_t last_child = 0;              // den senast startade cuen i gruppen
     bool child_ended = false;             // spellista: cuen spelade klart av sig själv
     bool gave_up = false;                 // spellista: ingen cue gick att starta
+    bool arriving = false;                // efter ett övertagande: ljudet eller bilden läses in
+    double try_after = 0;                 // följare: filen fanns inte än, försök igen då
+    int jumps = 0;                        // så många gånger den har spolats
+    std::vector<uint32_t> deck;           // bildspel i slumpad ordning: det som är kvar av varvet
+    bool dealt = false;                   // det första varvet är blandat
+    bool fresh = false;                   // varvet är blandat i förväg, och inget ur det har visats
 
     // Media
     std::shared_ptr<media::VideoSource> video;
@@ -98,6 +113,8 @@ struct Prepared {
     std::string error;
     std::atomic<bool> done{false};        // laddas i en egen tråd
     double from = 0;                      // börjar så långt in i cuen
+    bool sound = true;                    // följare spelar bara bilden
+    double asked = 0;                     // följare: när inläsningen mitt i en film började
 
     explicit Prepared(const Cue& c)
         : file(c.file), in(c.in), out(c.out), loops(c.loops), track(c.audio_track), ndi_source(c.ndi_source), ndi_premultiplied(c.ndi_premultiplied) {}
@@ -107,8 +124,50 @@ struct Prepared {
     }
 };
 
+// Allt som en annan dator behöver för att visa samma sak: vad som spelar, sedan när och med vilka värden just nu.
+// Hela läget skickas varje gång det ändras, så att en dator som kommer in mitt i, eller missar något, är ikapp direkt.
+struct EngineState {
+    struct Item {
+        uint64_t serial = 0, root = 0, parent = 0, leaving_to = 0, slide = 0;
+        uint32_t cue = 0, last_child = 0;
+        RunState state = RunState::PreWait;
+        double triggered = 0, action_start = 0, paused_at = 0, paused_total = 0, crossfade = 0, still = 0, mix = 1, opacity = 1, mate = 0, zoom = 0;
+        double seeking = -1;             // platsen som läses in efter en spolning, så att alla kan läsa in den samtidigt
+        int64_t order = 0;
+        int slot = 0, fit = 0, jumps = 0;
+        bool slideshow = false, chains = true, follow_fired = false;
+        Values live;
+        std::vector<uint32_t> deck;
+        // Behövs bara av en reservdator som tar över mitt i
+        uint64_t together = 0, chain = 0, follows = 0, current = 0;
+        double overlap = 0, stop_fade = 0, stop_fade_start = 0, stop_from_db = 0, stop_from_opacity = 0, duck_db = 0;
+        bool child_ended = false, replaced = false, media_ended = false;
+        std::vector<std::pair<uint64_t, Values>> fades;
+    };
+    struct Next { double at = 0, overlap = 0; uint32_t cue = 0; uint64_t together = 0, chain = 0, follows = 0, beside = 0, parent = 0; };
+    std::vector<Next> scheduled;
+    uint64_t serial = 1;
+    std::vector<Item> items;
+    uint32_t playhead = 0, list = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> standby;              // lista och cue
+    std::vector<std::pair<uint32_t, std::vector<uint32_t>>> dealt;   // bildspel som är blandade men inte startade
+};
+
 class Engine {
 public:
+    // Den här datorn följer en annan. 'clock' är den andras klocka. Tom = sluta följa. 'mine' = syns cuen på den här datorns utgångar?
+    // 'keep' = det som spelar här fortsätter, för den andra har tagit över just det.
+    void follow(std::function<double()> clock, std::function<bool(const Cue&)> mine, bool keep = false);
+    void let_go(const std::string& file); // stäng en film som bara är förberedd, så att den går att byta ut (Windows)
+    void shift_times(double by);          // flytta allt som spelar till en klocka som ligger så mycket före
+    double take_over();                   // sluta följa och kör vidare själv därifrån. Ger den andras klocka minus den egna
+    bool following() const { return bool(clock_); }
+    // Den som följer kan få styra: då går GO, stopp och annat hit i stället, och huvuddatorn gör det.
+    struct Order { std::string what; std::vector<uint32_t> cues; uint64_t serial = 0; double value = 0; };
+    std::function<void(const Order&)> remote;
+    void obey(const Order& o);            // huvuddatorn: gör det som en extra dator bad om
+    EngineState state() const;
+    void mirror(EngineState s);           // det senaste läget från den andra
     Engine(Workspace& ws, audio::Mixer& mixer);
     ~Engine();
 
@@ -146,11 +205,22 @@ public:
     double last_error_time = -100;
     double min_go_interval = 0.2;         // skydd mot dubbeltryck på GO
     void rebind();                        // arbetsfilen har lästs om (ångra): peka på de nya cuerna
+    std::vector<media::FramePtr> coming_stills() const;   // laddade stillbilder som inte har börjat visas
     void forget_prepared();               // filer har ändrats: ladda om
     void prepare_around_playhead();
 
 private:
-    struct Start { uint64_t together = 0, chain = 0; double overlap = 0; uint64_t follows = 0; };
+    std::function<double()> clock_;
+    std::function<bool(const Cue&)> mine_;
+    EngineState wanted_;
+    std::map<uint64_t, std::shared_ptr<Prepared>> joining_;             // följare: laddas, och går in när platsen är inläst
+    std::map<uint64_t, std::shared_ptr<Prepared>> ahead_;               // följare: platsen dit cuen snart spolas
+    double lead_ = 0.5;                   // följare: så lång tid tar det att läsa in en plats mitt i en film
+    void update_mirror();
+    std::string held_file_;               // ska bytas ut på disken: får inte öppnas i förväg just nu
+    double held_until_ = 0;
+    void bring_media();                   // efter ett övertagande: ljudet, och bilder som inte visades här, går in där de ska vara
+    struct Start { uint64_t together = 0, chain = 0; double overlap = 0; uint64_t follows = 0, beside = 0; };
     InstancePtr trigger(const CuePtr& c, Instance* parent, const Start& how);
     InstancePtr host_of(const CuePtr& c); // instansen av gruppen som cuen är nästa steg i, om gruppen stegas med GO
     CuePtr after(const CuePtr& c) const;  // standby när cuen har startats
@@ -162,6 +232,15 @@ private:
     double remaining(const Instance& i, double now) const;        // sekunder kvar, -1 = vet inte
     void run_playlist(const InstancePtr& i, double now);
     CuePtr next_in_playlist(const Instance& i) const;
+    // Bildspel
+    std::vector<CuePtr> next_slide(const Cue& group, uint32_t last, const std::vector<uint32_t>& deck) const;   // en bild, eller två som visas ihop
+    static std::vector<uint32_t> shuffled(const Cue& group, const std::vector<uint32_t>& just_shown);
+    void deal(Instance& i);
+    double shape_of(const Cue& c) const;  // bredd genom höjd, 0 = inte känd än
+    void learn_shapes(const Cue& group);
+    struct Shapes { std::mutex lock; std::map<std::string, double> known; bool busy = false; std::atomic<bool> news{false}; };
+    std::shared_ptr<Shapes> shapes_ = std::make_shared<Shapes>();       // delas med tråden som mäter
+    std::map<uint32_t, std::vector<uint32_t>> dealt_;                   // blandat inför GO, så att de första bilderna hinner laddas
     bool second_trigger(const CuePtr& c); // true = det räckte så, starta inte
     InstancePtr by_serial(uint64_t serial) const;
     double crossfade_x(const Instance& i, double now) const;   // 0..1

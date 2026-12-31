@@ -1,5 +1,7 @@
 #include "media/video_source.h"
 #include "media/cleanup.h"
+#include "media/raw_file.h"
+#include "media/unpack.h"
 #include "wlc.h"
 #include "wlc2_ffmpeg.h"
 #include "wlc2_stream.h"
@@ -43,229 +45,6 @@ namespace media {
 
 namespace {
 
-// Läser WLC1-paket (ofta 5–15 MB per 4K-bild) på bestämda positioner i filen.
-// FFmpegs vanliga läsning allokerar ett nytt paket per bild och går via filcachen, vilket med många lager samtidigt
-// räckte till ungefär halva diskens hastighet. Här:
-//  - läses paketet i en buffert som återanvänds,
-//  - på Windows och Mac utan filcachen (disken skriver direkt i bufferten, en kopiering mindre genom arbetsminnet),
-//  - och nästa paket kan förhämtas medan det här packas upp, så att disken inte står still emellan.
-class RawFile {
-public:
-    RawFile() = default;
-    RawFile(const RawFile&) = delete;
-    RawFile& operator=(const RawFile&) = delete;
-    ~RawFile() { close(); }
-
-    bool open(const std::string& utf8_path) {
-        close();
-#if defined(_WIN32)
-        const int n = MultiByteToWideChar(CP_UTF8, 0, utf8_path.c_str(), -1, nullptr, 0);
-        if (n <= 0) return false;
-        std::wstring w(size_t(n), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, utf8_path.c_str(), -1, w.data(), n);
-        const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        h_ = CreateFileW(w.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING,
-                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | FILE_FLAG_NO_BUFFERING, nullptr);
-        unbuffered_ = h_ != INVALID_HANDLE_VALUE;
-        if (!unbuffered_)
-            h_ = CreateFileW(w.c_str(), GENERIC_READ, share, nullptr, OPEN_EXISTING,
-                             FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (h_ == INVALID_HANDLE_VALUE) return false;
-        for (Slot& s : slots_) s.ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        return true;
-#else
-        fd_ = ::open(utf8_path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd_ < 0) return false;
-#if defined(__APPLE__)
-        unbuffered_ = ::fcntl(fd_, F_NOCACHE, 1) == 0;
-#endif
-        quit_ = false;
-        reader_ = std::thread([this] { work(); });
-        return true;
-#endif
-    }
-
-    void close() {
-#if defined(_WIN32)
-        if (h_ != INVALID_HANDLE_VALUE) {
-            cancel();
-            CloseHandle(h_);
-        }
-        h_ = INVALID_HANDLE_VALUE;
-        for (Slot& s : slots_) {
-            if (s.ov.hEvent) CloseHandle(s.ov.hEvent);
-            s.ov.hEvent = nullptr;
-        }
-#else
-        if (reader_.joinable()) {
-            { std::lock_guard<std::mutex> l(m_); quit_ = true; }
-            cv_.notify_all();
-            reader_.join();
-        }
-        for (Slot& s : slots_) { s.pending = false; s.pos = -1; }
-        if (fd_ >= 0) ::close(fd_);
-        fd_ = -1;
-#endif
-    }
-
-    // Paketet på 'pos' med storleken 'size'. Pekaren gäller till nästa anrop av read_packet. nullptr = läsfel.
-    const uint8_t* read_packet(int64_t pos, size_t size) {
-#if defined(_WIN32)
-        Slot* hit = nullptr;
-        for (Slot& s : slots_)
-            if (s.pending && s.pos == pos && s.size == size) hit = &s;
-        if (!hit) {
-            cancel();
-            hit = &slots_[0];
-            if (!start(*hit, pos, size)) return nullptr;
-        }
-        const uint8_t* data = finish(*hit);
-        current_ = int(hit - slots_);
-        return data;
-#else
-        std::unique_lock<std::mutex> l(m_);
-        cv_.wait(l, [&] { return !busy_ && !slots_[0].pending && !slots_[1].pending; });
-        int hit = -1;
-        for (int i = 0; i < 2; ++i) if (slots_[i].pos == pos && slots_[i].size == size && slots_[i].data) hit = i;
-        l.unlock();                      // läsaren vilar tills nästa prefetch
-        if (hit < 0) {
-            hit = current_ ^ 1;
-            slots_[hit].pos = pos;
-            slots_[hit].size = size;
-            load(slots_[hit]);
-        }
-        current_ = hit;
-        slots_[hit].pos = -1;
-        return slots_[hit].data;
-#endif
-    }
-
-    // Börjar läsa nästa paket i bakgrunden (en hint: read_packet läser ändå rätt paket om något annat efterfrågas).
-    void prefetch(int64_t pos, size_t size) {
-#if defined(_WIN32)
-        Slot& s = slots_[current_ ^ 1];
-        if (s.pending) return;
-        start(s, pos, size);
-#else
-        {
-            std::lock_guard<std::mutex> l(m_);
-            Slot& s = slots_[current_ ^ 1];
-            s.pos = pos;
-            s.size = size;
-            s.data = nullptr;
-            s.pending = true;
-        }
-        cv_.notify_all();
-#endif
-    }
-
-private:
-    struct Slot {
-        std::vector<uint8_t> mem;
-        int64_t pos = -1;
-        size_t size = 0;
-        bool pending = false;
-        uint8_t* data = nullptr;   // paketets början i mem
-#if defined(_WIN32)
-        OVERLAPPED ov{};
-        DWORD span = 0;            // så mycket som läses (hela sektorer utan filcachen)
-#endif
-    };
-    Slot slots_[2];
-    int current_ = 0;
-
-#if defined(_WIN32)
-    bool start(Slot& s, int64_t pos, size_t size) {
-        constexpr int64_t SECTOR = 4096;
-        int64_t first = pos;
-        size_t span = size;
-        if (unbuffered_) {
-            // Utan filcachen måste position, längd och minnesadress vara hela sektorer: läs ett utrundat område.
-            first = pos & ~(SECTOR - 1);
-            span = size_t(((pos + int64_t(size) + SECTOR - 1) & ~(SECTOR - 1)) - first);
-        }
-        if (span > 0x7fffffffu) return false;
-        if (s.mem.size() < span + size_t(SECTOR)) s.mem.resize(span + size_t(SECTOR));
-        uint8_t* base = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(s.mem.data()) + SECTOR - 1) & ~uintptr_t(SECTOR - 1));
-        s.data = base + (pos - first);
-        s.span = DWORD(span);
-        s.pos = pos;
-        s.size = size;
-        HANDLE ev = s.ov.hEvent;
-        s.ov = OVERLAPPED{};
-        s.ov.hEvent = ev;
-        s.ov.Offset = DWORD(uint64_t(first) & 0xffffffffu);
-        s.ov.OffsetHigh = DWORD(uint64_t(first) >> 32);
-        ResetEvent(ev);
-        if (!ReadFile(h_, base, s.span, nullptr, &s.ov) && GetLastError() != ERROR_IO_PENDING) return false;
-        s.pending = true;
-        return true;
-    }
-
-    const uint8_t* finish(Slot& s) {
-        DWORD got = 0;
-        const BOOL ok = GetOverlappedResult(h_, &s.ov, &got, TRUE);
-        s.pending = false;
-        // Vid filens slut läses färre byte än det utrundade området; själva paketet måste finnas med.
-        const size_t needed = size_t(s.data - reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(s.mem.data()) + 4095) & ~uintptr_t(4095))) + s.size;
-        if (!ok || got < needed) return nullptr;
-        return s.data;
-    }
-
-    void cancel() {
-        for (Slot& s : slots_) {
-            if (!s.pending) continue;
-            CancelIoEx(h_, &s.ov);
-            DWORD got = 0;
-            GetOverlappedResult(h_, &s.ov, &got, TRUE);
-            s.pending = false;
-        }
-    }
-
-    HANDLE h_ = INVALID_HANDLE_VALUE;
-#else
-    // Läser in platsens paket. Utan filcachen läses hela minnessidor, som på Windows.
-    void load(Slot& s) {
-        constexpr int64_t PAGE = 16384;
-        const int64_t first = unbuffered_ ? s.pos & ~(PAGE - 1) : s.pos;
-        const size_t needed = size_t(s.pos - first) + s.size;
-        const size_t span = unbuffered_ ? (needed + size_t(PAGE) - 1) & ~size_t(PAGE - 1) : needed;
-        if (s.mem.size() < span + size_t(PAGE)) s.mem.resize(span + size_t(PAGE));
-        uint8_t* base = reinterpret_cast<uint8_t*>((reinterpret_cast<uintptr_t>(s.mem.data()) + PAGE - 1) & ~uintptr_t(PAGE - 1));
-        size_t got = 0;
-        while (got < needed) {
-            const ssize_t n = ::pread(fd_, base + got, span - got, off_t(first) + off_t(got));
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) break;
-            got += size_t(n);
-        }
-        s.data = got >= needed ? base + (s.pos - first) : nullptr;
-    }
-
-    void work() {
-        std::unique_lock<std::mutex> l(m_);
-        for (;;) {
-            cv_.wait(l, [this] { return quit_ || slots_[0].pending || slots_[1].pending; });
-            if (quit_) return;
-            Slot& s = slots_[slots_[0].pending ? 0 : 1];
-            busy_ = true;
-            l.unlock();
-            load(s);
-            l.lock();
-            s.pending = busy_ = false;
-            cv_.notify_all();
-        }
-    }
-
-    int fd_ = -1;
-    std::thread reader_;                 // hämtar nästa paket medan det förra packas upp
-    std::mutex m_;
-    std::condition_variable cv_;
-    bool busy_ = false, quit_ = false;
-#endif
-    bool unbuffered_ = false;
-};
-
 // En bild i filens index (WLC1 är bara nyckelbilder, så varje bild kan läsas för sig).
 struct IndexEntry {
     int64_t pos = 0, ts = 0;
@@ -273,13 +52,6 @@ struct IndexEntry {
 };
 constexpr size_t QUEUE = 8;
 
-void low_priority() {
-#if defined(_WIN32)
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-#elif defined(__APPLE__)
-    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
-#endif
-}
 enum class DecodeResult { Ok, End, Failed };
 
 // Byte-buffertar som återanvänds mellan bilderna. En 4K-bild i WLC1 är cirka 9 MB: en ny allokering per bild
@@ -364,6 +136,9 @@ struct VideoSource::Impl {
     std::vector<IndexEntry> wlc1_index;
     size_t wlc1_cursor = 0;
     uint64_t raw_bytes = 0;
+    Wlc1Unpacker unpacker;
+    Helper helper;
+    bool playing_back = false; // i uppspelningens tråd: bilden får ligga i grafikkortets minne
     wlc2fmt::StreamReader reader;
     wlc2fmt::Stream wlc2_video;
     size_t cursor = 0;
@@ -408,6 +183,8 @@ struct VideoSource::Impl {
     bool picture_from_avframe(std::shared_ptr<AVFrame> f, VideoFrame& o) {
         o.width = f->width;
         o.height = f->height;
+        if (info.kind == FileKind::Image)
+            if (const AVFrameSideData* sd = av_frame_get_side_data(f.get(), AV_FRAME_DATA_DISPLAYMATRIX)) o.turn = quarter_turns(reinterpret_cast<const int32_t*>(sd->data));
         const auto pf = static_cast<AVPixelFormat>(f->format);
         if (describe_planes(o, pf, f->data, f->linesize)) {
             set_color(o, f->colorspace, is_full_range_format(pf) ? AVCOL_RANGE_JPEG : f->color_range, f->chroma_location);
@@ -445,6 +222,7 @@ struct VideoSource::Impl {
             o.pts = pts == AV_NOPTS_VALUE ? decoded_until : double(pts) * av_q2d(tb) - start_sec;
             o.duration = duration > 0 ? double(duration) * av_q2d(tb) : frame_sec;
             decoded_until = o.pts + o.duration;
+            if (info.kind != FileKind::Image) o.turn = info.turn;
             return DecodeResult::Ok;
         };
         if (is_wlc2) {
@@ -480,7 +258,12 @@ struct VideoSource::Impl {
         // Ett paket i WLC-spåret: WLC1 (avkodas på grafikkortet) eller äldre WLC (avkodas här till RGBA).
         auto wlc_packet = [&](const uint8_t* data, size_t size, int64_t pts, int64_t dur) {
             if (wlc1::is_packet(data, size)) {
-                if (!wlc1::unpack(data, size, o.wlc1, o.bytes, false)) return DecodeResult::Failed;
+                bool direct = playing_back && !light && unpacker.open(data, size, o.wlc1);
+                if (direct && (o.mapped = frame_memory().take(o.wlc1.raw_size))) {
+                    const bool ok = unpacker.unpack(o.mapped->data, &helper);
+                    frame_memory().written();
+                    if (!ok) return DecodeResult::Failed;
+                } else if (!wlc1::unpack(data, size, o.wlc1, o.bytes, false)) return DecodeResult::Failed;
                 o.width = int(o.wlc1.width);
                 o.height = int(o.wlc1.height);
                 o.is_wlc1_buffer = true;
@@ -699,7 +482,9 @@ struct VideoSource::Impl {
             std::lock_guard<std::mutex> lock(media_mtx);
             auto frame = pooled_frame(pool);
             skip_late_wlc1();
+            playing_back = true;
             const DecodeResult r = decode_next(*frame);
+            playing_back = false;
             const double len = lap_len();
             const bool past_out = r == DecodeResult::Ok && len > 0 && frame->pts >= in + len - 1e-6;
             if (r == DecodeResult::Ok && !past_out) {
@@ -749,6 +534,43 @@ struct VideoSource::Impl {
     }
 };
 
+// Ett foto är ofta flera gånger större än utgången. Utan förminskningar flimrar det när det rör sig.
+// De räknas här, i tråden som laddar filen, eftersom grafikkortets egna tar så lång tid att utgången rycker.
+template <class T>
+static void halve(const PlaneView& from, uint8_t* to, int w, int h) {
+    const int n = from.components, dx = from.width > 1 ? n : 0;
+    for (int y = 0; y < h; ++y) {
+        const T* a = reinterpret_cast<const T*>(from.data + ptrdiff_t(from.stride) * std::min(2 * y, from.height - 1));
+        const T* b = reinterpret_cast<const T*>(from.data + ptrdiff_t(from.stride) * std::min(2 * y + 1, from.height - 1));
+        T* out = reinterpret_cast<T*>(to) + size_t(y) * size_t(w) * size_t(n);
+        for (int x = 0; x < w; ++x)
+            for (int k = 0; k < n; ++k) {
+                const int i = 2 * x * n + k;
+                out[x * n + k] = T((unsigned(a[i]) + a[i + dx] + b[i] + b[i + dx] + 2) / 4);
+            }
+    }
+}
+
+static void make_smaller(VideoFrame& f) {
+    if (f.is_wlc1_buffer) return;
+    f.smaller.resize(f.planes.size());
+    for (size_t i = 0; i < f.planes.size(); ++i) {
+        PlaneView from = f.planes[i];
+        while (std::max(from.width, from.height) > 64) {
+            PlaneView p = from;
+            p.width = std::max(1, from.width / 2);
+            p.height = std::max(1, from.height / 2);
+            p.stride = p.width * p.components * p.bytes_per_sample;
+            f.smaller_bytes.emplace_back(size_t(p.stride) * size_t(p.height));
+            p.data = f.smaller_bytes.back().data();
+            if (p.bytes_per_sample == 2) halve<uint16_t>(from, f.smaller_bytes.back().data(), p.width, p.height);
+            else halve<uint8_t>(from, f.smaller_bytes.back().data(), p.width, p.height);
+            f.smaller[i].push_back(p);
+            from = p;
+        }
+    }
+}
+
 VideoSource::VideoSource() : d_(new Impl) {}
 VideoSource::~VideoSource() {
     d_->quit = true;           // sluta avkoda nu, stäng sedan utan att ritloopen behöver vänta
@@ -768,9 +590,15 @@ bool VideoSource::open(const std::string& path, std::string& error) {
     DecodeResult r;
     while ((r = d.decode_next(*f)) == DecodeResult::Failed) {}
     if (r != DecodeResult::Ok) { error = "No video frame could be decoded"; d.close(); return false; }
-    if (d.info.width <= 0) { d.info.width = f->width; d.info.height = f->height; }
+    f->still = d.info.kind == FileKind::Image;
+    if (d.info.width <= 0 || f->still) {
+        d.info.turn = f->turn;
+        d.info.width = f->turn & 1 ? f->height : f->width;
+        d.info.height = f->turn & 1 ? f->width : f->height;
+    }
     if (f->is_wlc1_buffer) d.info.bit_depth = f->wlc1.depth;
     d.info.has_alpha = d.info.has_alpha || f->has_alpha;
+    if (f->still) make_smaller(*f);
     d.first = std::move(f);
     if (d.info.kind == FileKind::Image) d.close(); // stillbild: en bild räcker
     return true;

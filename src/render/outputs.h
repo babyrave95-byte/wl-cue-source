@@ -38,6 +38,8 @@ public:
     int preview_w(size_t output) const;
     int preview_h(size_t output) const;
     // En liten bild ur ett klipp, till inspektören. f = ny bild, nullptr = den förra. 0 = ingen än.
+    // Hastighetsprov: skickar och avkodar bilden n gånger och ritar den i ett 4K-mål. Svarar med tiden i ms. n = 0 städar.
+    double speed_test(const media::FramePtr& f, int n);
     GLuint still(const media::VideoFrame* f, int w, int h);
     void clear_still();
     void close_windows();
@@ -104,6 +106,12 @@ private:
     std::vector<Painter::Target> mix_;   // per utgång: ett lager som är mitt i en övergång
     std::vector<Win> wins_;
     std::map<uint64_t, Layer> layers_;   // per spelande instans
+    // Stillbilder som snart ska visas skickas till grafikkortet i förväg, lite per bildruta.
+    std::vector<Picture> speed_;
+    Painter::Target speed_target_;
+    struct Coming { media::FramePtr frame; Picture pic; bool ready = false, wanted = false; };
+    std::vector<Coming> coming_;
+    void feed_coming(const show::Engine& engine);
     Picture still_;
     Painter::Target still_target_;
     SDL_GLContext ctx_ = nullptr;

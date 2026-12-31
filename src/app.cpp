@@ -1,4 +1,5 @@
 #include "app.h"
+#include "render/mapped_memory.h"
 #include "computer_settings.h"
 #include "convert/process.h"
 #include "media/probe.h"
@@ -27,6 +28,7 @@ extern "C" {
 #include <functional>
 #include <cstdio>
 #include <iostream>
+#include <random>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -62,6 +64,8 @@ bool App::init(int argc, char** argv) {
         else if (a == "--shot" && i + 1 < argc) selftest_shot = argv[++i];
         else if (a == "--control-port" && i + 1 < argc) control_port = std::atoi(argv[++i]);
         else if (a == "--countdown-port" && i + 1 < argc) countdown_port = std::atoi(argv[++i]);
+        else if (a == "--clock-log" && i + 1 < argc) clock_log = argv[++i];
+        else if (a == "--computers" && i + 1 < argc) sync_file = argv[++i];
         else if (!a.empty() && a[0] != '-') {
             // Filmer som släpps på programikonen läggs till i en ny visning.
             if (media::guess_kind_from_extension(a) != media::FileKind::Unknown) media_files.push_back(a);
@@ -91,13 +95,15 @@ bool App::init(int argc, char** argv) {
     SDL_Rect usable{0, 0, 1600, 1000};
     SDL_GetDisplayUsableBounds(0, &usable);
     const int w = std::min(1600, usable.w - 40), h = std::min(1000, usable.h - 60);
+    // Prov på en dator där någon arbetar: fönstret finns men syns aldrig.
+    const Uint32 unseen = !selftest_workspace.empty() && std::getenv("WLCUE_HIDDEN") ? Uint32(SDL_WINDOW_HIDDEN) : 0;
     window = SDL_CreateWindow("WL Cue", SDL_WINDOWPOS_CENTERED_DISPLAY(0), SDL_WINDOWPOS_CENTERED_DISPLAY(0), w, h,
-                              SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+                              SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | unseen);
     if (!window) {
         // Äldre drivrutiner: försök med OpenGL 3.2.
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
         window = SDL_CreateWindow("WL Cue", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h,
-                                  SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+                                  SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | unseen);
     }
     ctx = window ? SDL_GL_CreateContext(window) : nullptr;
     if (!ctx) {
@@ -169,6 +175,7 @@ bool App::init(int argc, char** argv) {
     update_title();
     if (selftest_workspace.empty() || control_port > 0) remote.init(control_port);
     if (selftest_workspace.empty() || countdown_port > 0) countdown.init(countdown_port);
+    if (selftest_workspace.empty() || !sync_file.empty()) sync.init(sync_file);
     if (selftest_workspace.empty()) {
         const auto j = load_computer_settings("convert.json");
         if (j.contains("ask") && j["ask"].is_boolean()) ask_convert = j["ask"];
@@ -189,7 +196,10 @@ void App::set_list_size(int size) {
 void App::shutdown() {
     ui::clip_shutdown();
     converter.stop();
+    capacity.stop();
     remote.stop();
+    sync.keep_draft(*this);
+    sync.stop();
     countdown.stop();
     engine.reset();
     outputs.shutdown();
@@ -205,6 +215,7 @@ void App::shutdown() {
 }
 
 void App::checkpoint() {
+    ++edits;
     undo.push_back(ws.to_json());
     if (undo.size() > 200) undo.erase(undo.begin());
     redo.clear();
@@ -218,6 +229,7 @@ void App::begin_edit() {
 void App::end_edit() {
     if (undo_pending.empty()) return;
     if (undo_pending != ws.to_json()) {
+        ++edits;
         undo.push_back(undo_pending);
         if (undo.size() > 200) undo.erase(undo.begin());
         redo.clear();
@@ -233,10 +245,22 @@ static void restore(App& a, const std::string& json) {
     a.ws.from_json(json, err);
     a.ws.path = path;
     a.ws.dirty = true;
+    ++a.edits;
     a.engine->rebind();
     for (auto it = a.picked.begin(); it != a.picked.end();) it = a.ws.find(*it) ? std::next(it) : a.picked.erase(it);
     if (!a.ws.find(a.selected)) a.selected = a.picked.empty() ? 0 : *a.picked.begin();
     a.engine->set_playhead(playhead == 0 || a.ws.find(playhead) ? playhead : (a.ws.cues().empty() ? 0 : a.ws.cues().front()->id));
+}
+
+void App::replace_show(const std::string& json) {
+    end_edit();
+    checkpoint();
+    restore(*this, json);
+}
+
+void App::set_live(bool on) {
+    if (sync.controls()) sync.order_live(on);
+    else outputs.set_live(on);
 }
 
 void App::do_undo() {
@@ -301,6 +325,11 @@ void App::open_workspace(const std::string& path) {
 }
 
 bool App::save_workspace(bool save_as) {
+    if (sync.config().role == netsync::Role::Follower) {         // visningen är huvuddatorns
+        if (sync.controls()) sync.order_save();
+        set_status(sync.controls() ? "The main computer saves the show" : sync.preparing() ? "What you prepare is kept on this computer. Send it from Window > Computers." : "The show is saved on the main computer");
+        return false;
+    }
     std::string path = ws.path;
     if (save_as || path.empty()) {
         path = ui::save_file("Save workspace", ws.path.empty() ? "Show.wlcue" : media::utf8_filename(ws.path));
@@ -471,7 +500,7 @@ void App::add_files(const std::vector<std::string>& files) {
 
 void App::offer_convert(const show::CuePtr& c, const media::MediaInfo& info) {
     // WLC1 och HAP avkodas redan på grafikkortet. Allt annat går lättare som WLC1.
-    if (!ask_convert || c->type != show::CueType::Video || !info.error.empty() || info.codec == "WLC1" || info.codec == "HAP") return;
+    if (!ask_convert || c->type != show::CueType::Video || !info.error.empty() || info.codec == "WLC1" || info.codec == "HAP" || info.turn) return;   // konverteringen tappar filens vridning
     convert::Item item;
     item.input = c->file;
     item.codec = info.codec;
@@ -509,9 +538,10 @@ void App::replace_file(const show::CuePtr& c, const std::string& file) {
 }
 
 void App::open_paths(const std::vector<std::string>& paths) {
+    if (locked()) { set_status("This computer follows another one. Change the show on the main computer."); return; }
     std::vector<std::string> media_files;
     for (const auto& f : paths) {
-        if (f.size() > 6 && f.substr(f.size() - 6) == ".wlcue") { open_workspace(f); return; }
+        if (f.size() > 6 && f.substr(f.size() - 6) == ".wlcue") { if (sync.config().role == netsync::Role::Follower) set_status("Shows are opened on the main computer"); else open_workspace(f); return; }
         media_files.push_back(f);
     }
     add_files(media_files);
@@ -578,6 +608,43 @@ void App::duplicate_selected() {
     picked = made;
 }
 
+std::string App::show_mark() const {
+    static const std::string program = std::to_string(std::random_device{}()) + "-" + std::to_string(std::random_device{}());
+    return program + "-" + std::to_string(show_serial);
+}
+
+void App::copy_selected() {
+    const auto cues = selection();
+    if (cues.empty()) return;
+    if (SDL_SetClipboardText(ws.copy(cues, show_mark()).c_str()) != 0) { set_status("Could not copy: " + std::string(SDL_GetError())); return; }
+    set_status(cues.size() == 1 ? "Copied " + cues[0]->name : "Copied " + std::to_string(cues.size()) + " cues");
+}
+
+// Kopiorna hamnar efter den sista markerade cuen, även när det är en öppen grupp, annars sist i listan.
+void App::paste() {
+    char* text = SDL_GetClipboardText();
+    const auto made = ws.paste(text ? text : "", show_mark());
+    SDL_free(text);
+    if (made.empty()) { set_status("There are no copied cues to paste"); return; }
+    checkpoint();
+    const auto cues = selection();
+    std::vector<show::CuePtr>* list = &ws.cues();
+    size_t at = list->size();
+    if (!cues.empty() && ws.home_of(cues.back()->id) == ws.list()) {
+        list = ws.list_of(cues.back()->id);
+        at = size_t(ws.index_in_list(cues.back()->id) + 1);
+    }
+    list->insert(list->begin() + ptrdiff_t(at), made.begin(), made.end());
+    ws.dirty = true;
+    std::set<uint32_t> ids;
+    for (const auto& c : made) ids.insert(c->id);
+    select(made.back()->id);
+    picked = ids;
+    if (engine->playhead == 0) engine->set_playhead(made.front()->id);
+    engine->prepare_around_playhead();
+    set_status(made.size() == 1 ? "Pasted " + made[0]->name : "Pasted " + std::to_string(made.size()) + " cues");
+}
+
 void App::group_selected() {
     const auto cues = selection();
     if (cues.empty()) return;
@@ -612,6 +679,7 @@ void App::move_selected(int delta) {
 }
 
 void App::panic() {
+    if (locked()) { set_status("This computer follows another one. Stop on the main computer."); return; }
     // Första trycket tonar ut allt, ett andra tryck inom fadetiden stoppar direkt.
     const double t = now();
     const bool second = t - last_panic < std::max(0.5, ws.settings.panic_fade);
@@ -630,8 +698,18 @@ void App::run_script(double t) {
         for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
             if (name == ImGui::GetKeyName(ImGuiKey(k))) io.AddKeyEvent(ImGuiKey(k), down);
     };
+    if (!selftest_listen.empty()) {
+        std::ifstream f(std::filesystem::u8path(selftest_listen), std::ios::binary);
+        f.seekg(std::streamoff(selftest_heard));
+        for (std::string line; std::getline(f, line) && !f.eof();) {     // en rad utan radslut är inte färdigskriven
+            selftest_heard += line.size() + 1;
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const size_t space = line.find(' ');
+            if (!line.empty()) selftest_script.push_back({t, line.substr(0, space), space == std::string::npos ? "" : line.substr(space + 1)});
+        }
+    }
     for (; selftest_step < selftest_script.size() && selftest_script[selftest_step].at <= t; ++selftest_step) {
-        const Step& s = selftest_script[selftest_step];
+        const Step s = selftest_script[selftest_step];
         if (s.what == "move") { float x = 0, y = 0; std::istringstream(s.value) >> x >> y; io.AddMousePosEvent(x, y); script_mouse = ImVec2(x, y); }
         else if (s.what == "down" || s.what == "up") io.AddMouseButtonEvent(0, s.what == "down");
         else if (s.what == "rdown" || s.what == "rup") io.AddMouseButtonEvent(1, s.what == "rdown");
@@ -639,17 +717,55 @@ void App::run_script(double t) {
         else if (s.what == "hold" || s.what == "release") key(s.value, s.what == "hold");
         else if (s.what == "text") io.AddInputCharactersUTF8(s.value.c_str());
         else if (s.what == "wheel") { float y = 0; std::istringstream(s.value) >> y; io.AddMouseWheelEvent(0, y); }
+        else if (s.what == "pause") { if (s.value == "0") engine->resume_all(); else engine->pause_all(); }
+        else if (s.what == "seek") { if (!engine->instances().empty()) engine->seek(engine->instances().back(), std::atof(s.value.c_str())); }
+        else if (s.what == "computers") sync_window = s.value != "0";
+        else if (s.what == "takeover") sync.take_over(*this);
+        else if (s.what == "allow") { for (const auto& p : sync.group().peers()) if (!p.allowed && p.name == s.value) sync.group().allow(p.id); }
+        else if (s.what == "peers") { for (const auto& p : sync.group().peers()) std::cout << "peer " << p.id << " | " << p.name << " | allowed " << p.allowed << " | connected " << p.connected << " | backup " << p.backup << " | clock " << p.clock_ms << " ms | rtt " << p.rtt_ms << " ms" << std::endl; }
+        else if (s.what == "edit") { const size_t bar = s.value.find('|'); sync.group().set_edit(s.value.substr(0, bar), true); }
+        else if (s.what == "prepare") sync.set_prepare(*this, s.value != "0", s.value == "discard");
+        else if (s.what == "send") sync.send(*this);
+        else if (s.what == "catchup") sync.catch_up(*this);
+        else if (s.what == "select") select(uint32_t(std::atoi(s.value.c_str())));
+        else if (s.what == "name") { if (const auto c = ws.find(selected)) { checkpoint(); c->name = s.value; } }
+        else if (s.what == "opacity") { if (const auto c = ws.find(selected)) { checkpoint(); c->opacity = std::atof(s.value.c_str()); } }
+        else if (s.what == "file") add_files({s.value});
+        else if (s.what == "delete") delete_selected();
+        else if (s.what == "undo") do_undo();
+        else if (s.what == "dump") { std::ofstream f(std::filesystem::u8path(s.value), std::ios::binary); f << ws.to_json(); }
+        else if (s.what == "status") std::cout << "status " << sync.unsent() << " unsent | " << (sync.controls() ? "controls" : sync.preparing() ? "prepares" : sync.following() ? "follows" : "own") << " | " << sync.group().status().error << " | " << sync.group().sending() << " | " << status << std::endl;
+        else if (s.what == "listen") selftest_listen = s.value;
+        else if (s.what == "go") engine->go();
+        else if (s.what == "backup") sync.group().set_backup(s.value, true);
         else if (s.what == "live") outputs.set_live(s.value != "0");
         else if (s.what == "shot") ui_shot = s.value;
         else if (s.what == "replace") { if (const auto c = ws.find(selected)) replace_file(c, s.value); }
+        else if (s.what == "save" && s.value.empty()) save_workspace(false);
         else if (s.what == "save") { std::string error; if (!ws.save(s.value, error)) std::cout << "selftest error: " << error << std::endl; }
     }
 }
 
+void App::update_capacity() {
+    if (!selftest_workspace.empty() && selftest_script.empty()) return;
+    const bool idle = engine->instances().empty() && !converter.busy();
+    capacity.update(now(), idle, show_serial, gl_renderer, [&] {
+        std::vector<std::string> files;
+        ws.for_each([&](const show::CuePtr& c, int) { if (c->type == show::CueType::Video && !c->file.empty()) files.push_back(c->file); });
+        return files;
+    }, [&](const media::FramePtr& f, int n) { return outputs.speed_test(f, n); });
+    if (capacity.take_news()) {
+        const int n = capacity.result.count_clean();
+        set_status(n > 0 ? "This computer can play about " + capacity.result.text() + (n == 1 ? " WLC1 video" : " WLC1 videos") + " in 4K50 at once" + (capacity.result.remote.empty() ? "" : " while " + capacity.result.remote + " is connected")
+                         : "This computer is too slow for WLC1 videos in 4K50");
+    }
+}
+
 void App::run() {
+    if (!selftest_script.empty()) converter.start(convert::own_program());     // styrda prov kan titta på frågan om WLC1
     using Clock = std::chrono::steady_clock;
     const auto started = Clock::now();
-    auto last = Clock::now();
+    auto last = Clock::now(), drawn = Clock::time_point{};
     bool selftest_go_done = false;
     double next_selftest_go = 0.5;
     while (running) {
@@ -698,22 +814,43 @@ void App::run() {
         remote.update(*this);
         update_midi();
         update_clock();
+        sync.update(*this);
         engine->update();
+        sync.publish(*this);
         countdown.update(*this);
+        update_capacity();
 
         // Självtest: GO direkt, sedan alla cuer i tur och ordning varannan sekund.
         if (!selftest_workspace.empty()) {
             const double t = std::chrono::duration<double>(Clock::now() - started).count();
             run_script(t);
-            if (selftest_script.empty() && t > next_selftest_go && engine->playhead) { engine->go(); next_selftest_go = t + 3.0; selftest_go_done = true; }
+            if (selftest_script.empty() && !locked() && t > next_selftest_go && engine->playhead) { engine->go(); next_selftest_go = t + 3.0; selftest_go_done = true; }
             if (t > selftest_seconds) running = false;
         }
 
+        if (!clock_log.empty()) {
+            static std::ofstream log(clock_log);
+            const double t = engine->now();
+            log << std::fixed << std::chrono::duration<double>(Clock::now().time_since_epoch()).count() << " " << t;
+            for (const auto& i : engine->instances())
+                if (i->state != show::RunState::PreWait && i->state != show::RunState::Done)
+                    log << " " << i->cue->number << ":" << i->elapsed(t) << ":" << (i->pending_frame ? i->pending_frame->pts : -1.0) << ":" << i->out_opacity * i->mix;
+            log << "\n";
+        }
         outputs.render(ws, *engine);
         outputs.send(ws, mixer);
         outputs.present(ws, ws.settings.vsync);
         SDL_GL_MakeCurrent(window, ctx);
 
+        // Kontrollfönstret väntar på skärmen bara när ingen utgång gör det.
+        const bool paced = outputs.paced();
+        const bool wait = !(paced || (outputs.open_windows() > 0 && ws.settings.vsync));
+        // Medan tunga filmer spelar ritas det 30 gånger i sekunden, så att tiden räcker till utgångarna.
+        const bool heavy = !wait && perf.snap.upload_mb > 1000 && running && ui_shot.empty();
+        if (heavy && std::chrono::duration<double>(frame_start - drawn).count() < 1 / 33.0) {
+            if (paced) outputs.pace();
+        } else {
+        drawn = frame_start;
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         if (!selftest_script.empty()) ImGui::GetIO().AddMousePosEvent(script_mouse.x, script_mouse.y); // i stället för den riktiga musen
@@ -727,9 +864,6 @@ void App::run() {
         glClearColor(0.075f, 0.082f, 0.094f, 1);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        // Kontrollfönstret väntar på skärmen bara när ingen utgång gör det.
-        const bool paced = outputs.paced();
-        const bool wait = !(paced || (outputs.open_windows() > 0 && ws.settings.vsync));
         if (!running && !selftest_shot.empty()) ui_shot = selftest_shot + ".ui.ppm";
         if (!ui_shot.empty()) {
             // Självtestet: spara även kontrollfönstret, för att granska gränssnittet.
@@ -745,6 +879,7 @@ void App::run() {
         }
         presenter->end(window, wait);
         if (paced) outputs.pace();
+        }
 
         // Prestanda
         uint64_t media = 0, presented = 0, dropped = 0;
@@ -785,12 +920,13 @@ void App::run() {
                           << " cpu=" << s.cpu_process << "% media_mb_s=" << s.media_read_mb << " upload_mb_s=" << s.upload_mb
                           << " active=" << active << " presented=" << presented << " dropped=" << dropped
                           << " queue_min=" << qmin << "/" << qcap
-                          << " voices=" << s.voices << " underruns=" << s.audio_underruns << std::endl;
+                          << " mapped_mb=" << (render::mapped_memory().bytes() >> 20) << " mapped_frames=" << render::mapped_memory().frames() << " voices=" << s.voices << " underruns=" << s.audio_underruns << std::endl;
             }
         }
         (void)frame_start;
     }
     if (!selftest_shot.empty()) ui::save_output_shot(*this, 0, selftest_shot);
+    if (!selftest_shot.empty()) for (size_t o = 1; o < ws.outputs.size(); ++o) ui::save_output_shot(*this, o, selftest_shot + "." + std::to_string(o) + ".ppm");
     if (!selftest_workspace.empty()) {
         // Självtestet misslyckas om en cue gav fel eller om ingen bild visades fast det fanns bild-cuer.
         bool visual = false;

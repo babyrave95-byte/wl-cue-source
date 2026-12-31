@@ -15,7 +15,7 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.video</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key><false/>
-	<key>NSLocalNetworkUsageDescription</key><string>WL Cue uses the network for NDI, Bitfocus Companion and WL Timer.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>WL Cue uses the network for NDI, Bitfocus Companion, WL Timer and other computers that play the same show.</string>
 	<key>NSBonjourServices</key><array><string>_ndi._tcp</string></array>
 	<key>CFBundleDocumentTypes</key>
 	<array>

@@ -24,6 +24,7 @@ struct Item {
 
     State state = State::Asking;
     double seconds = -1;                 // Asking, Queued: beräknad tid. Running: tid kvar. -1 = vet inte än
+    double original_bytes = 0;           // originalets storlek, 0 = vet inte
     double bytes = -1;                   // beräknad storlek på den nya filen
     bool unknown = false;                // tiden går inte att räkna ut i förväg
     int quality = 0;                     // bestäms när användaren säger ja

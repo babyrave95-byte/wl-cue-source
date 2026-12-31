@@ -4,6 +4,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -139,17 +140,18 @@ static CuePtr clone(Workspace& ws, const Cue& src) {
     return c;
 }
 
+static void renumber(Cue& x, int& number) {      // även cuerna i en grupp får egna nummer
+    if (!x.number.empty()) x.number = std::to_string(number++);
+    for (const auto& ch : x.children) renumber(*ch, number);
+}
+
 CuePtr Workspace::duplicate(uint32_t id) {
     auto* list = list_of(id);
     CuePtr src = find(id);
     if (!list || !src) return nullptr;
     CuePtr c = clone(*this, *src);
     int number = std::stoi(next_number());
-    std::function<void(Cue&)> renumber = [&](Cue& x) {      // även cuerna i en grupp får egna nummer
-        if (!x.number.empty()) x.number = std::to_string(number++);
-        for (const auto& ch : x.children) renumber(*ch);
-    };
-    renumber(*c);
+    renumber(*c, number);
     const int at = index_in_list(id);
     list->insert(list->begin() + at + 1, c);
     dirty = true;
@@ -222,15 +224,16 @@ static SecondTrigger second_from(const std::string& s) {
 }
 static const char* midi_key(MidiType v) { return v == MidiType::Control ? "control" : v == MidiType::Program ? "program" : "note" ; }
 
+static const char* slide_key(SlideFit v) { return v == SlideFit::Whole ? "whole" : v == SlideFit::Fill ? "fill" : "auto"; }
 static const char* group_key(GroupMode v) {
     switch (v) {
         case GroupMode::Together: return "together"; case GroupMode::Playlist: return "playlist"; case GroupMode::FirstEnter: return "first-enter";
-        case GroupMode::FirstNext: return "first-next"; case GroupMode::Random: return "random";
+        case GroupMode::FirstNext: return "first-next"; case GroupMode::Random: return "random"; case GroupMode::Slideshow: return "slideshow";
     }
     return "together";
 }
 static GroupMode group_from(const std::string& s) {
-    for (GroupMode v : {GroupMode::Playlist, GroupMode::FirstEnter, GroupMode::FirstNext, GroupMode::Random}) if (s == group_key(v)) return v;
+    for (GroupMode v : {GroupMode::Playlist, GroupMode::FirstEnter, GroupMode::FirstNext, GroupMode::Random, GroupMode::Slideshow}) if (s == group_key(v)) return v;
     return GroupMode::Together;
 }
 
@@ -295,6 +298,8 @@ static json cue_to_json(const Workspace& ws, const Cue& c) {
         j["expanded"] = c.expanded;
         j["group_mode"] = group_key(c.group_mode);
         j["playlist"] = {{"loop", c.playlist_loop}, {"fade", c.playlist_fade}, {"still", c.playlist_still}};
+        if (c.group_mode == GroupMode::Slideshow)
+            j["slideshow"] = {{"random", c.slide_random}, {"pairs", c.slide_pairs}, {"zoom", c.slide_zoom}, {"fit", slide_key(c.slide_fit)}};
         json kids = json::array();
         for (const auto& ch : c.children) kids.push_back(cue_to_json(ws, *ch));
         j["children"] = kids;
@@ -363,6 +368,12 @@ static CuePtr cue_from_json(Workspace& ws, const json& j) {
         const auto& p = j["playlist"];
         get(p, "loop", c->playlist_loop); get(p, "fade", c->playlist_fade); get(p, "still", c->playlist_still);
     }
+    if (j.contains("slideshow") && j["slideshow"].is_object()) {
+        const auto& p = j["slideshow"];
+        get(p, "random", c->slide_random); get(p, "pairs", c->slide_pairs); get(p, "zoom", c->slide_zoom);
+        c->slide_zoom = std::clamp(c->slide_zoom, 0.0, 1.0);
+        s.clear(); get(p, "fit", s); c->slide_fit = s == "whole" ? SlideFit::Whole : s == "fill" ? SlideFit::Fill : SlideFit::Auto;
+    }
     get(j, "expanded", c->expanded);
     s.clear(); get(j, "join", s); c->join = join_from(s);
     get(j, "crossfade_time", c->crossfade_time);
@@ -389,6 +400,53 @@ static CuePtr cue_from_json(Workspace& ws, const json& j) {
     if (c->id == 0 || c->id >= 0x7fffffff) c->id = ws.next_id++;
     ws.next_id = std::max(ws.next_id, c->id + 1);
     return c;
+}
+
+// ---- urklipp ----
+
+std::string Workspace::copy(const std::vector<CuePtr>& cues, const std::string& show) const {
+    const Workspace anywhere;                      // utan plats på disken, så att sökvägarna blir hela
+    json list = json::array();
+    for (const auto& c : cues) list.push_back(cue_to_json(anywhere, *c));
+    return json{{"format", "wlcue-cues"}, {"show", show}, {"cues", list}}.dump(2);
+}
+
+bool Workspace::can_paste(const std::string& text) {
+    return text.find("\"wlcue-cues\"") != std::string::npos;
+}
+
+std::vector<CuePtr> Workspace::paste(const std::string& text, const std::string& show) {
+    std::vector<CuePtr> made;
+    if (!can_paste(text)) return made;
+    const json j = json::parse(text, nullptr, false);
+    if (!j.is_object() || !j.contains("cues") || !j["cues"].is_array()) return made;
+    std::vector<CuePtr> read;
+    try {
+        if (j.value("format", "") != "wlcue-cues") return made;
+        Workspace other;                           // läses för sig, så att id:na i texten inte påverkar visningen
+        for (const auto& c : j["cues"]) read.push_back(cue_from_json(other, c));
+    } catch (const std::exception&) { return made; }
+    const bool same_show = j.value("show", json()) == json(show);
+    int number = std::stoi(next_number());
+    std::map<uint32_t, uint32_t> ids;              // gammalt id -> kopians
+    std::function<void(const Cue&, const Cue&)> pair = [&](const Cue& from, const Cue& to) {
+        ids[from.id] = to.id;
+        for (size_t k = 0; k < from.children.size(); ++k) pair(*from.children[k], *to.children[k]);
+    };
+    for (const auto& c : read) {
+        made.push_back(clone(*this, *c));
+        pair(*c, *made.back());
+        renumber(*made.back(), number);
+    }
+    // En fade som kopierades med sitt mål gäller kopian av målet. Annars samma mål som förut, om det finns i den här visningen.
+    std::function<void(Cue&)> settle = [&](Cue& c) {
+        if (const auto it = ids.find(c.target); it != ids.end()) c.target = it->second;
+        else if (!same_show || !find(c.target)) c.target = 0;
+        if (c.output < 0 || c.output >= int(outputs.size())) c.output = 0;
+        for (const auto& ch : c.children) settle(*ch);
+    };
+    for (const auto& c : made) settle(*c);
+    return made;
 }
 
 std::string Workspace::to_json() const {

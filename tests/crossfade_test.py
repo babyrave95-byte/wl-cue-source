@@ -9,6 +9,9 @@ och där bara den ena bilden finns ska den tona mot lagret under, inte försvinn
 import json, os, subprocess, sys
 
 app, folder = sys.argv[1], sys.argv[2]
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")            # tyst, och på Mac utan att ta fokus från den som arbetar
+os.environ.setdefault("SDL_MAC_BACKGROUND_APP", "1")
+os.environ.setdefault("WLCUE_HIDDEN", "1")
 os.makedirs(folder, exist_ok=True)
 
 

@@ -1,4 +1,5 @@
 #include "render/gpu.h"
+#include "render/mapped_memory.h"
 #include "show/mapping.h"
 #include <algorithm>
 #include <cmath>
@@ -112,6 +113,7 @@ void Picture::begin_upload(const media::VideoFrame& f, std::vector<UploadCopy>& 
     pending = true;
     pending_turn = t;
     for (int i = 0; i < 4; ++i) pending_mapped[i] = pending_fresh[i] = false;
+    if (f.mapped) return;                // inget att kopiera här
     if (f.is_wlc1_buffer) {
         if (!wlc1_buf[0]) {
             glGenBuffers(3, wlc1_buf);
@@ -149,7 +151,66 @@ void Picture::begin_upload(const media::VideoFrame& f, std::vector<UploadCopy>& 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
 }
 
+void Picture::describe(const media::VideoFrame& f) {
+    width = f.width;
+    height = f.height;
+    kind = f.kind;
+    depth = f.depth;
+    has_alpha = f.has_alpha;
+    premultiplied = f.premultiplied;
+    full_range = f.full_range;
+    chroma_left = f.chroma_left;
+    matrix = f.matrix;
+    turn_right = f.turn;
+    planes = f.is_wlc1_buffer ? f.wlc1.planes : int(f.planes.size());
+    valid = true;
+}
+
+bool Picture::feed(const media::VideoFrame& f, size_t budget) {
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    size_t sent = 0;
+    while (feed_plane < f.planes.size() && feed_plane < 4 && sent < budget) {
+        const size_t i = feed_plane;
+        const size_t levels = i < f.smaller.size() ? f.smaller[i].size() : 0;
+        const media::PlaneView& p = feed_level ? f.smaller[i][feed_level - 1] : f.planes[i];
+        const GLenum layout = p.components == 4 ? GL_RGBA : p.components == 3 ? GL_RGB : GL_RED;
+        const GLenum type = p.bytes_per_sample == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE;
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        if (feed_row == 0 && feed_level == 0) {
+            // Alla steg reserveras på en gång: läggs de till efterhand bygger drivrutinen om hela texturen (över 20 ms på Mac).
+            if (!tex[i]) glGenTextures(1, &tex[i]);
+            texture_storage(tex[i], spec[i], p.width, p.height, plane_internal(p), layout, type, nullptr);
+            spec[i][0] = 0;              // en film i samma Picture måste börja om med en egen textur, utan förminskningar
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(levels));
+            if (levels) glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -0.5f);      // behåll skärpan
+            for (size_t n = 0; n < levels; ++n)
+                glTexImage2D(GL_TEXTURE_2D, GLint(n + 1), plane_internal(p), f.smaller[i][n].width, f.smaller[i][n].height, 0, layout, type, nullptr);
+        }
+        const size_t row = size_t(p.width) * size_t(p.components) * size_t(p.bytes_per_sample);
+        const int rows = int(std::min<size_t>(size_t(p.height - feed_row), (budget - sent) / row + 1));
+        glBindTexture(GL_TEXTURE_2D, tex[i]);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, p.stride / (p.components * p.bytes_per_sample));
+        glTexSubImage2D(GL_TEXTURE_2D, GLint(feed_level), 0, feed_row, p.width, rows, layout, type, p.data + ptrdiff_t(p.stride) * feed_row);
+        sent += row * size_t(rows);
+        feed_row += rows;
+        if (feed_row < p.height) continue;
+        feed_row = 0;
+        if (feed_level++ < levels) continue;
+        feed_level = 0;
+        ++feed_plane;
+    }
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    upload_bytes += sent;
+    if (feed_plane < f.planes.size() && feed_plane < 4) return false;
+    feed_plane = 0;
+    describe(f);
+    return true;
+}
+
 void Picture::upload(const media::VideoFrame& f) {
+    if (f.still && !f.is_wlc1_buffer) { while (!feed(f, SIZE_MAX / 2)) {} return; }
     std::vector<UploadCopy> copies;
     begin_upload(f, copies);
     for (const UploadCopy& c : copies) std::memcpy(c.dst, c.src, c.size);
@@ -167,8 +228,17 @@ void Picture::end_upload(const media::VideoFrame& f) {
     if (f.is_wlc1_buffer) {
         // Skickar WLC1-bufferten orörd till grafikkortet, som avkodar varje plan till en egen textur.
         const GLuint prog = wlc1_program();
-        const GLsizeiptr size = GLsizeiptr(f.bytes.size());
-        const bool ok = pending_mapped[0] && unmap(wlc1_buf[t]);
+        const GLsizeiptr size = GLsizeiptr(f.wlc1_size());
+        if (f.mapped) {
+            if (!wlc1_own) { glGenBuffers(1, &wlc1_own); glGenTextures(2, wlc1_own_tex); }
+            if (wlc1_own_cap < size) {
+                wlc1_own_cap = size + size / 8;
+                glBindBuffer(GL_COPY_WRITE_BUFFER, wlc1_own);
+                glBufferData(GL_COPY_WRITE_BUFFER, wlc1_own_cap, nullptr, GL_STATIC_COPY);
+            }
+            mapped_memory().copy(f.mapped, wlc1_own, size);
+        }
+        const bool ok = f.mapped || (pending_mapped[0] && unmap(wlc1_buf[t]));
         if (!ok) {
             // Mappningen gick inte: skicka direkt (långsammare, men rätt bild).
             glBindBuffer(GL_COPY_WRITE_BUFFER, wlc1_buf[t]);
@@ -182,15 +252,17 @@ void Picture::end_upload(const media::VideoFrame& f) {
             fence[t] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             return;
         }
-        glBindBuffer(GL_TEXTURE_BUFFER, wlc1_buf[t]);
+        const GLuint buf = f.mapped ? wlc1_own : wlc1_buf[t];
+        const GLuint* views = f.mapped ? wlc1_own_tex : wlc1_tex[t];
+        glBindBuffer(GL_TEXTURE_BUFFER, buf);
         glUseProgram(prog);
         const GLenum formats[2] = {GL_RGBA32UI, GL_R32UI};
         const char* names[2] = {"uGroups", "uWords"};
         auto uniform = [&](const char* n) { return glGetUniformLocation(prog, n); };
         for (int i = 0; i < 2; ++i) {
             glActiveTexture(GL_TEXTURE0 + GLenum(i));
-            glBindTexture(GL_TEXTURE_BUFFER, wlc1_tex[t][i]);
-            glTexBuffer(GL_TEXTURE_BUFFER, formats[i], wlc1_buf[t]);
+            glBindTexture(GL_TEXTURE_BUFFER, views[i]);
+            glTexBuffer(GL_TEXTURE_BUFFER, formats[i], buf);
             glUniform1i(uniform(names[i]), i);
         }
         glActiveTexture(GL_TEXTURE0);
@@ -239,17 +311,7 @@ void Picture::end_upload(const media::VideoFrame& f) {
     fence[t] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prev_fbo));
     glViewport(vp[0], vp[1], vp[2], vp[3]);
-    width = f.width;
-    height = f.height;
-    kind = f.kind;
-    depth = f.depth;
-    has_alpha = f.has_alpha;
-    premultiplied = f.premultiplied;
-    full_range = f.full_range;
-    chroma_left = f.chroma_left;
-    matrix = f.matrix;
-    planes = f.is_wlc1_buffer ? f.wlc1.planes : int(f.planes.size());
-    valid = true;
+    describe(f);
 }
 
 void Picture::upload_rgba(const uint8_t* rgba, int w, int h) {
@@ -280,6 +342,7 @@ void Picture::release() {
         glDeleteBuffers(3, wlc1_buf);
         glDeleteTextures(6, &wlc1_tex[0][0]);
     }
+    if (wlc1_own) { glDeleteBuffers(1, &wlc1_own); glDeleteTextures(2, wlc1_own_tex); }
     *this = Picture{};
 }
 
@@ -352,6 +415,7 @@ bool Painter::init() {
         "uniform vec4 uRange;\n"
         "uniform vec2 uK;\n"
         "uniform float uOpacity;\n"
+        "uniform bool uSoft;\n"
         "uniform vec4 uColor;\n"
         "void main() {\n"
         "  vec4 c;\n"
@@ -373,8 +437,10 @@ bool Painter::init() {
         "    } else if (!uAlpha) c.a = 1.0;\n"
         "  }\n"
         "  c = clamp(c, 0.0, 1.0);\n"
-        "  if (uPremult) { FragColor = c * uOpacity; return; }\n"
-        "  c.a *= uOpacity;\n"
+        "  float k = uOpacity;\n"
+        "  if (uSoft) { vec2 e = clamp(min(vTex, 1.0 - vTex) / max(fwidth(vTex), vec2(1e-7)) + 0.5, 0.0, 1.0); k *= e.x * e.y; }\n"
+        "  if (uPremult) { FragColor = c * k; return; }\n"
+        "  c.a *= k;\n"
         "  FragColor = vec4(c.rgb * c.a, c.a);\n" // förmultiplicerad alfa: lager blandas rätt i utgången
         "}\n");
     copy_prog_ = compile_program(
@@ -455,6 +521,7 @@ bool Painter::init() {
     u_opacity_ = glGetUniformLocation(prog_, "uOpacity");
     u_color_ = glGetUniformLocation(prog_, "uColor");
     u_premult_ = glGetUniformLocation(prog_, "uPremult");
+    u_soft_ = glGetUniformLocation(prog_, "uSoft");
     glUseProgram(prog_);
     glUniform1i(glGetUniformLocation(prog_, "uTex"), 0);
     glUniform1i(glGetUniformLocation(prog_, "uTex1"), 1);
@@ -475,20 +542,24 @@ void Painter::shutdown() {
     prog_ = vao_ = vbo_ = white_ = 0;
 }
 
-static void quad_vertices(const Quad& q, int tw, int th, float out[24]) {
+static void quad_vertices(const Quad& q, int turn, int tw, int th, float out[24]) {
     const float cx = q.x + q.w * 0.5f, cy = q.y + q.h * 0.5f;
     const float a = q.rotation * 3.14159265f / 180.0f, ca = std::cos(a), sa = std::sin(a);
     const float corners[4][2] = {{-0.5f, -0.5f}, {0.5f, -0.5f}, {0.5f, 0.5f}, {-0.5f, 0.5f}};
     const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
     const int order[6] = {0, 1, 2, 0, 2, 3};
+    // Mjuk kant: ytan är en bildpunkt större åt varje håll, och shadern tonar ut det som ligger utanför bilden.
+    const float ex = q.soft && q.w > 0 ? 1 / q.w : 0, ey = q.soft && q.h > 0 ? 1 / q.h : 0;
     for (int i = 0; i < 6; ++i) {
         const int c = order[i];
-        const float lx = corners[c][0] * q.w, ly = corners[c][1] * q.h;
+        const float lx = corners[c][0] * (1 + 2 * ex) * q.w, ly = corners[c][1] * (1 + 2 * ey) * q.h;
         const float px = cx + lx * ca - ly * sa, py = cy + lx * sa + ly * ca;
         out[i * 4 + 0] = px / float(tw) * 2.0f - 1.0f;
         out[i * 4 + 1] = 1.0f - py / float(th) * 2.0f;
-        out[i * 4 + 2] = uv[c][0];
-        out[i * 4 + 3] = q.flip_y ? 1.0f - uv[c][1] : uv[c][1];
+        float u = uv[c][0] + (uv[c][0] * 2 - 1) * ex, w = uv[c][1] + (uv[c][1] * 2 - 1) * ey;
+        for (int k = 0; k < turn; ++k) { const float was = u; u = w; w = 1 - was; }
+        out[i * 4 + 2] = u;
+        out[i * 4 + 3] = q.flip_y ? 1.0f - w : w;
     }
 }
 
@@ -509,8 +580,9 @@ void Painter::draw_target(const Target& src, int tw, int th) {
 void Painter::draw(const Picture& p, const Quad& q, int tw, int th, bool add) {
     if (!p.valid || tw <= 0 || th <= 0) return;
     float v[24];
-    quad_vertices(q, tw, th, v);
+    quad_vertices(q, p.turn_right, tw, th, v);
     glUseProgram(prog_);
+    glUniform1i(u_soft_, q.soft);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, add ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
     const float max_code = float((1 << p.depth) - 1), step = float(1 << std::max(0, p.depth - 8));
@@ -548,8 +620,9 @@ void Painter::dim(float amount, int tw, int th) {
     q.w = float(tw);
     q.h = float(th);
     float v[24];
-    quad_vertices(q, tw, th, v);
+    quad_vertices(q, 0, tw, th, v);
     glUseProgram(prog_);
+    glUniform1i(u_soft_, 0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ZERO, GL_SRC_ALPHA);
     glUniform1i(u_mode_, 3);
@@ -567,8 +640,9 @@ void Painter::fill(float x, float y, float w, float h, const float rgba[4], int 
     Quad q;
     q.x = x; q.y = y; q.w = w; q.h = h;
     float v[24];
-    quad_vertices(q, tw, th, v);
+    quad_vertices(q, 0, tw, th, v);
     glUseProgram(prog_);
+    glUniform1i(u_soft_, 0);
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glUniform1i(u_mode_, 3);

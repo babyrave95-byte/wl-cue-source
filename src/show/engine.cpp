@@ -1,6 +1,8 @@
 #include "show/engine.h"
 #include "media/probe.h"
+#include "show/slideshow.h"
 #include <algorithm>
+#include <filesystem>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -56,7 +58,7 @@ Engine::~Engine() {
         while (!p->done) std::this_thread::sleep_for(std::chrono::milliseconds(2));
 }
 
-double Engine::now() const { return mixer_.now(); }
+double Engine::now() const { return clock_ ? clock_() : mixer_.now(); }
 
 void Engine::report(const std::string& error) {
     std::cerr << "WL Cue: " << error << "\n";
@@ -91,6 +93,7 @@ CuePtr Engine::after(const CuePtr& c) const {
 
 void Engine::show_list(uint32_t id) {
     if (id == ws_.list()->id) return;
+    if (following()) { if (remote) remote({"list", {id}}); return; }
     playheads_[ws_.list()->id] = playhead;
     const uint32_t to = standby_of(id);
     ws_.current = id;
@@ -108,6 +111,7 @@ uint32_t Engine::standby_of(uint32_t id) const {
 }
 
 void Engine::go(uint32_t id) {
+    if (following()) { if (id == ws_.list()->id) go(); else if (remote) remote({"goList", {id}}); return; }
     if (id == ws_.list()->id) { go(); return; }
     const CuePtr c = ws_.find(standby_of(id));
     const double t = now();
@@ -131,6 +135,7 @@ bool Engine::list_playing(uint32_t id) const {
 }
 
 void Engine::set_playhead(uint32_t id) {
+    if (following()) { if (remote && id != playhead) remote({"standby", id ? std::vector<uint32_t>{id} : std::vector<uint32_t>{}}); return; }
     // En cue i en annan lista: visa den listan.
     if (id) if (const CuePtr home = ws_.home_of(id); home && home != ws_.list()) { playheads_[ws_.list()->id] = playhead; ws_.current = home->id; }
     playhead = id;
@@ -165,7 +170,37 @@ void Engine::move_playhead(int delta) {
     set_playhead(steps[size_t(std::clamp(at + delta, 0, int(steps.size()) - 1))]);
 }
 
+void Engine::obey(const Order& o) {
+    const CuePtr c = o.cues.empty() ? nullptr : ws_.find(o.cues[0]);
+    const InstancePtr i = o.serial ? by_serial(o.serial) : nullptr;
+    const double v = std::isfinite(o.value) ? std::clamp(o.value, -1e6, 1e6) : 0;
+    if (o.what == "go") { last_go_ = -100; go(); }
+    else if (o.what == "goList" && c) go(c->id);
+    else if (o.what == "start") {
+        std::vector<CuePtr> list;
+        for (const uint32_t id : o.cues) if (const CuePtr q = ws_.find(id)) list.push_back(q);
+        if (list.size() == 1) start(list[0]); else if (!list.empty()) start(list);
+    }
+    else if (o.what == "release" && c) release(c);
+    else if (o.what == "stop" && c) stop(c, std::max(0.0, v));
+    else if (o.what == "stopCue" && c) stop_cue(c->id);
+    else if (o.what == "stopAll") stop_all(std::max(0.0, v));
+    else if (o.what == "stopOne" && i) stop_instance(i, std::max(0.0, v));
+    else if (o.what == "pauseAll") pause_all();
+    else if (o.what == "resumeAll") resume_all();
+    else if (o.what == "pause" && i) toggle_pause(i);
+    else if (o.what == "seek" && i) seek(i, v);
+    else if (o.what == "startFrom" && c) start_from(c, v);
+    else if (o.what == "standby") set_playhead(c ? c->id : 0);
+    else if (o.what == "list" && c) show_list(c->id);
+}
+
 void Engine::go() {
+    if (following()) {
+        const double t = mixer_.now();
+        if (remote && t - last_go_ >= min_go_interval) { last_go_ = t; remote({"go"}); }
+        return;
+    }
     const double t = now();
     if (t - last_go_ < min_go_interval) return;
     last_go_ = t;
@@ -177,9 +212,10 @@ void Engine::go() {
     set_playhead(next ? next->id : 0);
 }
 
-void Engine::start(const CuePtr& c) { if (c && c->type != CueType::List && !second_trigger(c)) trigger(c, host_of(c).get(), {}); }
+void Engine::start(const CuePtr& c) { if (following()) { if (remote && c) remote({"start", {c->id}}); return; } if (c && c->type != CueType::List && !second_trigger(c)) trigger(c, host_of(c).get(), {}); }
 
 void Engine::start(const std::vector<CuePtr>& cues) {
+    if (following()) { Order o{"start"}; for (const auto& c : cues) if (c) o.cues.push_back(c->id); if (remote && !o.cues.empty()) remote(o); return; }
     const uint64_t same = serial_++;
     for (const auto& c : cues) if (c && c->type != CueType::List && !second_trigger(c)) trigger(c, host_of(c).get(), {same, same});
 }
@@ -204,6 +240,7 @@ bool Engine::second_trigger(const CuePtr& c) {
 
 void Engine::release(const CuePtr& c) {
     if (!c->second_on_release || !is_running(c->id)) return;
+    if (following()) { if (remote) remote({"release", {c->id}}); return; }
     if (c->second == SecondTrigger::Stop) {
         // Tonar cuen redan ut ska släppet inte klippa den.
         for (auto& r : running_) if (r->cue->id == c->id) stop_instance(r, ws_.settings.panic_fade);
@@ -238,7 +275,7 @@ double Engine::remaining(const Instance& i, double t) const {
         return len < 0 ? -1 : std::max(0.0, len - i.elapsed(t));
     }
     // Kommer det mer i gruppen går tiden inte att veta.
-    if (c.group_mode == GroupMode::Playlist && next_in_playlist(i)) return -1;
+    if (c.runs_itself() && next_in_playlist(i)) return -1;
     if (enters(c)) {
         const CuePtr last = ws_.find(i.last_child);
         for (CuePtr n = last ? next_in_list(last) : nullptr; n; n = next_in_list(n)) if (n->armed) return -1;
@@ -272,7 +309,7 @@ InstancePtr Engine::host_of(const CuePtr& c) {
 
 InstancePtr Engine::trigger(const CuePtr& c, Instance* parent, const Start& how) {
     const uint64_t parent_group = parent ? parent->serial : 0, together = how.together;
-    const bool chains = !parent || (parent->cue->group_mode != GroupMode::Together && parent->cue->group_mode != GroupMode::Playlist);
+    const bool chains = !parent || (parent->cue->group_mode != GroupMode::Together && !parent->cue->runs_itself());
     if (!c->armed) {
         // Avstängd: hoppa över handlingen men fortsätt kedjan.
         if (c->cont != Continue::None && chains)
@@ -289,8 +326,15 @@ InstancePtr Engine::trigger(const CuePtr& c, Instance* parent, const Start& how)
     i->chain = how.chain ? how.chain : parent && !chains ? parent->chain : i->serial;
     i->overlap = how.overlap;
     i->follows = how.follows;
-    if (parent && parent->cue->group_mode == GroupMode::Playlist) i->still = std::max(0.1, parent->cue->playlist_still);
+    if (parent && parent->cue->runs_itself()) i->still = std::max(0.1, parent->cue->playlist_still);
     if (parent) parent->last_child = c->id;
+    if (parent && parent->cue->group_mode == GroupMode::Slideshow) {
+        i->slideshow = true;
+        i->slide = how.beside ? how.beside : i->serial;
+        i->slot = how.beside ? 1 : 0;
+        i->slide_zoom = parent->cue->slide_zoom;
+        i->slide_fit = parent->cue->slide_fit;
+    }
     i->together = together && c->pre_wait <= 0 ? together : i->serial;
     i->live = i->seen = Values::of(*c);
     running_.push_back(i);
@@ -317,7 +361,7 @@ static void load(const Cue& c, Prepared& p) {
             p.video = v;
         }
     }
-    if (p.error.empty() && has_audio(c.type) && info.audio_tracks > 0) {
+    if (p.error.empty() && has_audio(c.type) && p.sound && info.audio_tracks > 0) {
         auto a = std::make_shared<media::AudioSource>();
         std::string err;
         if (a->open(c.file, c.audio_track, err)) {
@@ -347,6 +391,14 @@ std::shared_ptr<Prepared> Engine::take_prepared(const Cue& c) {
     return p;
 }
 
+std::vector<media::FramePtr> Engine::coming_stills() const {
+    std::vector<media::FramePtr> out;
+    auto add = [&](const std::shared_ptr<media::VideoSource>& v) { if (v && v->is_still() && v->poster()) out.push_back(v->poster()); };
+    for (const auto& r : running_) if (r->state == RunState::PreWait) add(r->video);
+    for (const auto& [id, p] : prepared_) if (p->done) add(p->video);
+    return out;
+}
+
 void Engine::prepare_around_playhead() {
     // Förbered det som startar av sig självt, sedan spelhuvudets cue och nästa, inklusive innehållet i grupper.
     prepare_ = false;
@@ -354,6 +406,13 @@ void Engine::prepare_around_playhead() {
     std::function<void(const CuePtr&)> add = [&](const CuePtr& c) {
         if (std::find(wanted.begin(), wanted.end(), c) != wanted.end()) return;
         if (c->type == CueType::Group) {
+            if (c->group_mode == GroupMode::Slideshow) {
+                learn_shapes(*c);
+                if (!c->slide_random) dealt_.erase(c->id);
+                else if (!dealt_.count(c->id)) dealt_[c->id] = shuffled(*c, {});
+                for (const auto& ch : next_slide(*c, 0, c->slide_random ? dealt_[c->id] : std::vector<uint32_t>())) add(ch);
+                return;
+            }
             const bool all = c->group_mode == GroupMode::Together || c->group_mode == GroupMode::Random;
             int n = 0;
             for (auto& ch : c->children) if (ch->armed && (all || n++ < 2)) add(ch);
@@ -366,6 +425,7 @@ void Engine::prepare_around_playhead() {
     for (const auto& r : running_) {
         if (r->state == RunState::Done) continue;
         if (r->state == RunState::PreWait) add(r->cue);
+        else if (r->cue->type == CueType::Group && r->cue->group_mode == GroupMode::Slideshow) { for (const auto& n : next_slide(*r->cue, r->last_child, r->deck)) add(n); }
         else if (r->cue->type == CueType::Group && r->cue->group_mode == GroupMode::Playlist) { if (const CuePtr n = next_in_playlist(*r)) add(n); }
         else if (r->chains && !r->follow_fired && r->cue->cont == Continue::AutoFollow) { if (const CuePtr n = next_in_list(r->cue)) add(n); }
     }
@@ -374,6 +434,7 @@ void Engine::prepare_around_playhead() {
     for (int n = 0; c && n < 2; ++n, c = next_in_list(c)) add(c);
     // Standby i de andra listorna, så att GO där (från Companion) och ett byte av lista också startar direkt.
     for (const auto& l : ws_.lists) if (l != ws_.list()) if (const CuePtr s = ws_.find(standby_of(l->id))) add(s);
+    if (following()) wanted.erase(std::remove_if(wanted.begin(), wanted.end(), [&](const CuePtr& w) { return w->type == CueType::Audio || !mine_(*w); }), wanted.end());
     if (wanted.size() > 6) wanted.resize(6); // minnet: varje förberedd video håller några bilder
     for (auto it = prepared_.begin(); it != prepared_.end();) {
         const bool keep = std::any_of(wanted.begin(), wanted.end(), [&](const CuePtr& w) {
@@ -384,7 +445,9 @@ void Engine::prepare_around_playhead() {
     }
     for (const auto& w : wanted) {
         if (prepared_.count(w->id)) continue;
+        if (!held_file_.empty() && same_file(w->file, held_file_) && now() < held_until_) continue;
         auto p = std::make_shared<Prepared>(*w);
+        p->sound = !following();
         prepared_[w->id] = p;
         std::thread([p, copy = *w] { load(copy, *p); }).detach();
     }
@@ -425,16 +488,26 @@ double Engine::leave_gain(const Instance& i, double t) const {
 // Bestämmer cuens plats i lagret, och vad som tonar ut för den.
 void Engine::replace_others(const InstancePtr& i) {
     const Cue& c = *i->cue;
+    if (i->slot) {
+        // Bredvid en annan bild i ett bildspel: samma plats i lagret och samma övergång som den.
+        if (const auto first = by_serial(i->slide)) { i->order = first->order; i->crossfade = first->crossfade; }
+        else i->order = ++top_;
+        return;
+    }
     if (i->follows) {
         // Nästa i en spellista tar bara över efter den förra. Annat som spelar rörs inte.
         const auto prev = by_serial(i->follows);
         i->order = prev && prev->order ? prev->order : ++top_;
         if (!prev || prev->leaving_to) return;
-        const Cue& o = *prev->cue;
         i->crossfade = std::max(0.04, i->overlap);
-        const bool same = is_visual(c.type) ? is_visual(o.type) && o.output == c.output && o.layer == c.layer : o.type == CueType::Audio;
-        if (same) prev->leaving_to = i->serial;
-        else stop_instance(prev, i->crossfade);
+        for (size_t k = 0; k < running_.size(); ++k) {
+            const InstancePtr r = running_[k];
+            if (r != prev && (!prev->slide || r->slide != prev->slide || r->leaving_to || r->state == RunState::Done)) continue;
+            const Cue& o = *r->cue;
+            const bool same = is_visual(c.type) ? is_visual(o.type) && o.output == c.output && o.layer == c.layer : o.type == CueType::Audio;
+            if (same) r->leaving_to = i->serial;
+            else stop_instance(r, i->crossfade);
+        }
         return;
     }
     i->order = c.join == Join::Below ? --bottom_ : ++top_;
@@ -472,7 +545,7 @@ void Engine::replace_others(const InstancePtr& i) {
         // Innehållet tonar ut för sig, eftersom en del av det kan vara på väg ut i själva övergången.
         r->replaced = r->follow_fired = true;
         scheduled_.erase(std::remove_if(scheduled_.begin(), scheduled_.end(), [&](const Scheduled& s) { return s.parent == r->serial; }), scheduled_.end());
-        if (r->cue->group_mode == GroupMode::Playlist) finish(r, false);
+        if (r->cue->runs_itself()) finish(r, false);
     }
 }
 
@@ -577,6 +650,7 @@ void Engine::begin_action(const InstancePtr& i) {
                     for (const auto& ch : c.children) trigger(ch, i.get(), {i->together});
                     break;
                 case GroupMode::Playlist:
+                case GroupMode::Slideshow:
                     i->child_ended = true;       // den första startar som vanligt, i run_playlist
                     run_playlist(i, i->action_start);
                     break;
@@ -635,7 +709,99 @@ void Engine::continue_after(const InstancePtr& i) {
         if (CuePtr n = next_in_list(i->cue)) schedule(n, now() + std::max(0.0, i->cue->post_wait), {}, i->parent_group);
 }
 
+// ---------- bildspel ----------
+
+static bool in_slideshow(const Cue& c) { return c.armed && is_visual(c.type); }
+
+double Engine::shape_of(const Cue& c) const {
+    std::lock_guard<std::mutex> l(shapes_->lock);
+    const auto it = shapes_->known.find(c.file);
+    return it == shapes_->known.end() ? 0 : it->second;
+}
+
+// Läser bildernas mått i bakgrunden, så att de som passar ihop kan visas ihop.
+void Engine::learn_shapes(const Cue& group) {
+    if (!group.slide_pairs) return;
+    std::vector<std::string> files;
+    std::lock_guard<std::mutex> l(shapes_->lock);
+    if (shapes_->busy) return;
+    for (const auto& c : group.children) if (c->type == CueType::Image && !c->file.empty() && !shapes_->known.count(c->file)) files.push_back(c->file);
+    if (files.empty()) return;
+    shapes_->busy = true;
+    std::thread([s = shapes_, files] {
+        for (const auto& f : files) {
+            const media::MediaInfo info = media::probe(f);
+            std::lock_guard<std::mutex> l2(s->lock);
+            s->known[f] = info.error.empty() && info.height > 0 ? double(info.width) / info.height : 0;
+        }
+        std::lock_guard<std::mutex> l2(s->lock);
+        s->busy = false;
+        s->news = true;
+    }).detach();
+}
+
+std::vector<CuePtr> Engine::next_slide(const Cue& g, uint32_t last, const std::vector<uint32_t>& deck) const {
+    std::vector<CuePtr> round;               // det som är kvar av varvet, i ordning
+    if (g.slide_random) {
+        for (uint32_t id : deck) for (const auto& c : g.children) if (c->id == id && in_slideshow(*c)) round.push_back(c);
+    } else {
+        size_t from = 0;
+        for (size_t k = 0; k < g.children.size(); ++k) if (g.children[k]->id == last) from = k + 1;
+        for (size_t k = from; k < g.children.size(); ++k) if (in_slideshow(*g.children[k])) round.push_back(g.children[k]);
+        if (round.empty() && (g.playlist_loop || !last)) for (const auto& c : g.children) if (in_slideshow(*c)) round.push_back(c);
+    }
+    if (round.empty()) return {};
+    std::vector<CuePtr> slide{round[0]};
+    const Cue& a = *round[0];
+    if (!g.slide_pairs || a.type != CueType::Image || a.pre_wait > 0 || a.output < 0 || a.output >= int(ws_.outputs.size())) return slide;
+    const Output& out = ws_.outputs[size_t(a.output)];
+    // I ordning paras bara bilder som ändå kommer efter varandra. I slumpad ordning får en senare bild komma fram.
+    for (size_t k = 1; k < (g.slide_random ? round.size() : std::min<size_t>(2, round.size())); ++k) {
+        const Cue& b = *round[k];
+        if (b.type != CueType::Image || b.pre_wait > 0 || b.output != a.output || b.layer != a.layer || b.duration != a.duration) continue;
+        if (pair_up(shape_of(a), shape_of(b), double(out.width) / out.height) == Pair::None) continue;
+        slide.push_back(round[k]);
+        break;
+    }
+    return slide;
+}
+
+std::vector<uint32_t> Engine::shuffled(const Cue& group, const std::vector<uint32_t>& just_shown) {
+    static std::mt19937 dice{std::random_device{}()};
+    std::vector<uint32_t> deck;
+    for (const auto& c : group.children) if (in_slideshow(*c)) deck.push_back(c->id);
+    std::shuffle(deck.begin(), deck.end(), dice);
+    // Det som nyss visades kommer inte först igen.
+    std::stable_partition(deck.begin(), deck.end(), [&](uint32_t id) { return deck.size() > 1 && std::find(just_shown.begin(), just_shown.end(), id) == just_shown.end(); });
+    return deck;
+}
+
+// Ser till att nästa bild är bestämd i god tid, så att den hinner laddas.
+void Engine::deal(Instance& i) {
+    const Cue& g = *i.cue;
+    if (g.group_mode != GroupMode::Slideshow || !g.slide_random) { i.deck.clear(); i.dealt = i.fresh = false; return; }
+    i.deck.erase(std::remove_if(i.deck.begin(), i.deck.end(), [&](uint32_t id) {
+        return std::none_of(g.children.begin(), g.children.end(), [&](const CuePtr& c) { return c->id == id && in_slideshow(*c); }); }), i.deck.end());
+    if (i.fresh && !g.playlist_loop) { i.deck.clear(); i.fresh = false; }        // slingan slogs av
+    if (!i.deck.empty() || (i.dealt && !g.playlist_loop)) return;
+    std::vector<uint32_t> now;
+    for (const auto& r : running_) if (r->parent_group == i.serial && r->state != RunState::Done) now.push_back(r->cue->id);
+    i.fresh = i.dealt;
+    if (const auto it = dealt_.find(g.id); !i.dealt && it != dealt_.end()) {
+        i.deck = it->second;
+        dealt_.erase(it);
+        for (const auto& c : g.children)                                         // tillagda sedan dess
+            if (in_slideshow(*c) && std::find(i.deck.begin(), i.deck.end(), c->id) == i.deck.end()) i.deck.push_back(c->id);
+    } else i.deck = shuffled(g, now);
+    i.dealt = true;
+    prepare_ = true;
+}
+
 CuePtr Engine::next_in_playlist(const Instance& i) const {
+    if (i.cue->group_mode == GroupMode::Slideshow) {
+        const auto slide = next_slide(*i.cue, i.last_child, i.deck);
+        return slide.empty() ? nullptr : slide.front();
+    }
     const auto& list = i.cue->children;
     const int n = int(list.size());
     int at = -1;
@@ -650,6 +816,7 @@ CuePtr Engine::next_in_playlist(const Instance& i) const {
 
 // Startar nästa cue i spellistan när den förra är slut, eller en övergång innan.
 void Engine::run_playlist(const InstancePtr& i, double t) {
+    deal(*i);
     const auto cur = by_serial(i->current);
     Start how{i->together, i->chain};
     if (i->last_child) how.follows = ~uint64_t(0);     // inte den första: ersätter aldrig något utanför spellistan
@@ -664,11 +831,25 @@ void Engine::run_playlist(const InstancePtr& i, double t) {
     }
     if (cur || i->child_ended) {
         for (size_t tries = 0; tries < i->cue->children.size() && !i->gave_up; ++tries) {
-            const CuePtr next = next_in_playlist(*i);
-            if (!next) break;
+            deal(*i);
+            std::vector<CuePtr> next;
+            if (i->cue->group_mode == GroupMode::Slideshow) next = next_slide(*i->cue, i->last_child, i->deck);
+            else if (const CuePtr c = next_in_playlist(*i)) next = {c};
+            if (next.empty()) break;
             i->child_ended = false;
-            const auto started = trigger(next, i.get(), how);
-            if (!started->failed) { i->current = started->serial; return; }
+            InstancePtr first;
+            for (const auto& c : next) {
+                i->fresh = false;
+                i->deck.erase(std::remove(i->deck.begin(), i->deck.end(), c->id), i->deck.end());
+                how.beside = first ? first->serial : 0;
+                const auto started = trigger(c, i.get(), how);
+                if (!started || started->failed) continue;
+                if (!first) { first = started; continue; }
+                started->action_start = first->action_start;
+                started->mate = shape_of(*first->cue);
+                first->mate = shape_of(*started->cue);
+            }
+            if (first) { i->current = first->serial; deal(*i); return; }
             if (tries + 1 == i->cue->children.size()) i->gave_up = true;
         }
         if (cur) return;                 // den sista spelar klart
@@ -679,6 +860,7 @@ void Engine::run_playlist(const InstancePtr& i, double t) {
 
 void Engine::stop_instance(const InstancePtr& i, double fade) {
     if (i->state == RunState::Done) return;
+    if (following()) { if (remote) remote({"stopOne", {}, i->serial, fade}); return; }
     // Det som en grupp har startat stoppas med den.
     for (auto& r : running_) if (r->parent_group == i->serial) stop_instance(r, fade);
     if (fade > 0 && i->state != RunState::PreWait && (i->voice || is_visual(i->cue->type))) {
@@ -694,11 +876,13 @@ void Engine::stop_instance(const InstancePtr& i, double fade) {
 }
 
 void Engine::stop(const CuePtr& c, double fade) {
+    if (following()) { if (remote) remote({"stop", {c->id}, 0, fade}); return; }
     forget_scheduled(c);
     for (const auto& r : playing(c, nullptr)) stop_instance(r, fade);
 }
 
 bool Engine::stop_cue(uint32_t id) {
+    if (following()) { const bool on = remote && is_running(id); if (on) remote({"stopCue", {id}}); return on; }
     const CuePtr c = ws_.find(id);
     if (!c) return false;
     forget_scheduled(c);
@@ -710,12 +894,14 @@ bool Engine::stop_cue(uint32_t id) {
 }
 
 void Engine::stop_all(double fade) {
+    if (following()) { if (remote) remote({"stopAll", {}, 0, fade}); return; }
     scheduled_.clear();
     for (auto& r : running_) stop_instance(r, fade);
     paused_all_ = false;
 }
 
 void Engine::toggle_pause(const InstancePtr& i) {
+    if (following()) { if (remote) remote({"pause", {}, i->serial}); return; }
     const double t = now();
     if (i->state == RunState::Running) {
         i->state = RunState::Paused;
@@ -743,6 +929,7 @@ void Engine::begin_jump(Jump& j) {
 }
 
 void Engine::seek(const InstancePtr& i, double to) {
+    if (following()) { if (remote) remote({"seek", {}, i->serial, to}); return; }
     if ((i->state != RunState::Running && i->state != RunState::Paused) || (i->cue->type != CueType::Audio && i->cue->type != CueType::Video)) return;
     if (i->stop_fade > 0 || i->leaving_to) return;       // på väg bort
     to = inside_length(to, i->action_length());
@@ -757,6 +944,7 @@ double Engine::seeking(const Instance& i) const {
 }
 
 void Engine::start_from(const CuePtr& c, double from) {
+    if (following()) { if (remote) remote({"startFrom", {c->id}, 0, from}); return; }
     if (c->file.empty() || (c->type != CueType::Audio && c->type != CueType::Video) || from <= 0.01) { start(c); return; }
     for (const auto& j : jumps_) if (!j.serial && j.cue == c) return;
     jumps_.push_back({0, c, from, nullptr});
@@ -803,6 +991,7 @@ void Engine::run_jumps() {
         i->action_start = (paused ? t : mixer_.sample_to_sec(start)) - p->from;
         i->paused_at = t;
         i->show_paused = paused;
+        ++i->jumps;
         // Övergången vid starten är över, annars skulle den komma igen när man spolar tillbaka.
         if (i->crossfade > 0) {
             for (const auto& r : running_) if (r->leaving_to == i->serial) finish(r, false);
@@ -832,11 +1021,13 @@ void Engine::run_jumps() {
 }
 
 void Engine::pause_all() {
+    if (following()) { if (remote) remote({"pauseAll"}); return; }
     for (auto& r : running_) if (r->state == RunState::Running) toggle_pause(r);
     paused_all_ = true;
 }
 
 void Engine::resume_all() {
+    if (following()) { if (remote) remote({"resumeAll"}); return; }
     for (auto& r : running_) if (r->state == RunState::Paused) toggle_pause(r);
     paused_all_ = false;
 }
@@ -865,6 +1056,7 @@ void Engine::apply_levels(const InstancePtr& i, double t) {
     for (double Values::*v : {&Values::level_db, &Values::opacity, &Values::pan, &Values::scale, &Values::pos_x, &Values::pos_y, &Values::rotation})
         if (mine.*v != i->seen.*v) i->live.*v = i->seen.*v = mine.*v;
     if (i->voice) i->voice->pan = float(i->live.pan);
+    if (i->slideshow) if (const auto g = by_serial(i->parent_group)) { i->slide_zoom = g->cue->slide_zoom; i->slide_fit = g->cue->slide_fit; }
     double mult = 1.0;
     if (c.fade_in > 0 && i->state != RunState::PreWait && i->crossfade <= 0) mult = apply_curve(Curve::SCurve, i->elapsed(t) / c.fade_in);
     double db = i->live.level_db, op = i->live.opacity;
@@ -894,7 +1086,263 @@ void Engine::apply_levels(const InstancePtr& i, double t) {
     if (i->voice) i->voice->gain = float(i->out_gain);
 }
 
+// ---------- följare ----------
+
+void Engine::follow(std::function<double()> clock, std::function<bool(const Cue&)> mine, bool keep) {
+    if (keep) {
+        wanted_ = state();
+        scheduled_.clear();
+        jumps_.clear();
+        joining_.clear();
+        prepared_.clear();
+        for (auto& r : running_) { r->audio_src.reset(); if (r->voice) { r->voice->stopped = true; r->voice.reset(); } }
+        clock_ = std::move(clock);
+        mine_ = std::move(mine);
+        return;
+    }
+    // Det egna stoppas, och det speglade släpps.
+    clock_ = nullptr;
+    scheduled_.clear();
+    jumps_.clear();
+    joining_.clear();
+    ahead_.clear();
+    for (auto& r : running_) finish(r, false);
+    running_.clear();
+    prepared_.clear();
+    paused_all_ = false;
+    wanted_ = EngineState{};
+    if (clock) serial_ = 1;
+    clock_ = std::move(clock);
+    mine_ = std::move(mine);
+}
+
+void Engine::let_go(const std::string& file) {
+    held_file_ = file;
+    held_until_ = now() + 2.5;
+    auto same = [&](const auto& p) { return same_file(p.second->file, file) && p.second->done; };
+    for (auto it = prepared_.begin(); it != prepared_.end();) it = same(*it) ? prepared_.erase(it) : std::next(it);
+    for (auto it = ahead_.begin(); it != ahead_.end();) it = same(*it) ? ahead_.erase(it) : std::next(it);
+}
+
+void Engine::shift_times(double by) {
+    for (auto& i : running_) for (double* t : {&i->triggered, &i->action_start, &i->paused_at, &i->stop_fade_start}) *t += by;
+    for (auto& i : wanted_.items) for (double* t : {&i.triggered, &i.action_start, &i.paused_at, &i.stop_fade_start}) *t += by;
+    for (auto& n : wanted_.scheduled) n.at += by;
+}
+
+double Engine::take_over() {
+    if (!following()) return 0;
+    const double shift = mixer_.now() - clock_();
+    clock_ = nullptr;
+    joining_.clear();
+    ahead_.clear();
+    prepared_.clear();
+    serial_ = std::max(serial_, wanted_.serial);
+    for (auto& i : running_) {
+        for (double* t : {&i->triggered, &i->action_start, &i->paused_at, &i->stop_fade_start}) *t += shift;
+        i->together = i->together ? i->together : i->serial;
+        serial_ = std::max(serial_, i->serial + 1);
+        top_ = std::max(top_, i->order);
+        bottom_ = std::min(bottom_, i->order);
+        i->try_after = 0;
+        i->arriving = i->state != RunState::PreWait && (is_media(*i->cue)) && !i->cue->file.empty() && (has_audio(i->cue->type) || !i->video);
+    }
+    scheduled_.clear();
+    for (const auto& n : wanted_.scheduled)
+        if (const CuePtr c = ws_.find(n.cue)) scheduled_.push_back({n.at + shift, c, {n.together, n.chain, n.overlap, n.follows, n.beside}, n.parent});
+    paused_all_ = !running_.empty() && std::all_of(running_.begin(), running_.end(), [](const InstancePtr& i) { return i->state == RunState::Paused; });
+    wanted_ = EngineState{};
+    last_update_ = 0;
+    prepare_ = true;
+    return -shift;
+}
+
+void Engine::bring_media() {
+    const double t = now();
+    for (const auto& i : running_) {
+        if (!i->arriving) continue;
+        const auto j = joining_.find(i->serial);
+        if (j == joining_.end()) {
+            const double e = i->elapsed(t);
+            Cue copy = *i->cue;
+            if (i->video) copy.type = CueType::Audio;            // bilden går redan, bara ljudet saknas
+            if (!i->video && copy.type == CueType::Audio && copy.out <= copy.in) copy.out = 0;
+            auto p = std::make_shared<Prepared>(copy);
+            p->from = std::max(0.0, copy.type == CueType::Image ? 0.0 : i->state == RunState::Paused ? e : e + lead_);
+            p->asked = t;
+            joining_[i->serial] = p;
+            std::thread([p, copy] { load(copy, *p); }).detach();
+            continue;
+        }
+        const auto p = j->second;
+        if (!p->done || (p->error.empty() && ((p->video && !p->video->ready()) || (p->audio && !p->audio->ready())))) continue;
+        joining_.erase(j);
+        lead_ = std::clamp((t - p->asked) * 1.3 + 0.05, 0.1, 2.0);
+        if (i->video && !p->error.empty()) { i->arriving = false; continue; }                        // film utan ljudspår
+        if (!p->error.empty()) { report(media::utf8_filename(i->cue->file) + ": " + p->error); i->arriving = false; continue; }
+        if (p->audio) {
+            const bool paused = i->state == RunState::Paused;
+            const int64_t start = std::llround((i->action_start + i->paused_total + p->from) * audio::Mixer::RATE);
+            if (!paused && start < mixer_.start_point()) continue;                                    // hann inte: en gång till, längre fram
+            i->audio_src = p->audio;
+            auto v = std::make_shared<audio::Voice>();
+            v->source = i->audio_src;
+            v->start_sample = paused ? mixer_.start_point() : start;
+            v->applied_gain = 0;
+            v->pan = float(i->live.pan);
+            v->paused = paused;
+            v->gain = float(i->out_gain);
+            i->voice = v;
+            mixer_.add(v);
+        }
+        if (!i->video) i->video = p->video;
+        i->show_paused = i->state == RunState::Paused;
+        i->arriving = false;
+    }
+}
+
+EngineState Engine::state() const {
+    EngineState s;
+    s.serial = serial_;
+    for (const auto& n : scheduled_) s.scheduled.push_back({n.at, n.how.overlap, n.cue->id, n.how.together, n.how.chain, n.how.follows, n.how.beside, n.parent});
+    s.playhead = playhead;
+    s.list = ws_.list()->id;
+    for (const auto& l : ws_.lists) s.standby.push_back({l->id, standby_of(l->id)});
+    for (const auto& d : dealt_) s.dealt.push_back(d);
+    for (const auto& r : running_) {
+        if (r->state == RunState::Done) continue;
+        EngineState::Item i;
+        i.serial = r->serial; i.root = r->root; i.parent = r->parent_group; i.leaving_to = r->leaving_to; i.slide = r->slide;
+        i.cue = r->cue->id; i.last_child = r->last_child;
+        i.state = r->state;
+        i.triggered = r->triggered; i.action_start = r->action_start; i.paused_at = r->paused_at; i.paused_total = r->paused_total;
+        i.crossfade = r->crossfade; i.still = r->still; i.mix = r->mix; i.opacity = r->out_opacity; i.mate = r->mate; i.zoom = r->slide_zoom; i.seeking = seeking(*r);
+        i.order = r->order; i.slot = r->slot; i.fit = int(r->slide_fit); i.jumps = r->jumps;
+        i.slideshow = r->slideshow; i.chains = r->chains; i.follow_fired = r->follow_fired;
+        i.live = r->live;
+        i.deck = r->deck;
+        i.together = r->together; i.chain = r->chain; i.follows = r->follows; i.current = r->current;
+        i.overlap = r->overlap; i.stop_fade = r->stop_fade; i.stop_fade_start = r->stop_fade_start;
+        i.stop_from_db = r->stop_from_db; i.stop_from_opacity = r->stop_from_opacity; i.duck_db = r->duck_db;
+        i.child_ended = r->child_ended; i.replaced = r->replaced; i.media_ended = r->media_ended;
+        for (const auto& f : r->fades) i.fades.push_back({f.serial, f.from});
+        s.items.push_back(std::move(i));
+    }
+    return s;
+}
+
+void Engine::mirror(EngineState s) {
+    // Något nytt har startat eller standby har flyttats: ladda det som kommer sedan.
+    bool news = s.playhead != wanted_.playhead || s.standby != wanted_.standby || s.dealt != wanted_.dealt || s.items.size() != wanted_.items.size();
+    for (size_t k = 0; !news && k < s.items.size(); ++k) news = s.items[k].serial != wanted_.items[k].serial || s.items[k].last_child != wanted_.items[k].last_child;
+    prepare_ = prepare_ || news;
+    wanted_ = std::move(s);
+}
+
+void Engine::update_mirror() {
+    const double t = now();
+    playhead = wanted_.playhead;
+    for (const auto& [list, cue] : wanted_.standby) playheads_[list] = cue;
+    dealt_.clear();
+    for (const auto& [group, deck] : wanted_.dealt) dealt_[group] = deck;
+
+    std::vector<InstancePtr> next;
+    for (const auto& w : wanted_.items) {
+        const CuePtr c = ws_.find(w.cue);
+        InstancePtr i;
+        for (const auto& r : running_) if (r->serial == w.serial) i = r;
+        if (!c && !i) continue;                      // visningen har inte kommit fram än
+        const bool fresh = !i;
+        if (fresh) {
+            i = std::make_shared<Instance>();
+            i->serial = w.serial;
+            i->picture_changed = true;
+        }
+        if (c) i->cue = c;
+        const bool jumped = !fresh && i->jumps != w.jumps;
+        i->root = w.root; i->parent_group = w.parent; i->leaving_to = w.leaving_to; i->slide = w.slide; i->last_child = w.last_child;
+        i->triggered = w.triggered; i->paused_at = w.paused_at;
+        i->crossfade = w.crossfade; i->still = w.still; i->mix = w.mix; i->out_opacity = w.opacity; i->mate = w.mate; i->slide_zoom = w.zoom;
+        i->order = w.order; i->slot = w.slot; i->slide_fit = SlideFit(w.fit);
+        i->slideshow = w.slideshow; i->chains = w.chains; i->follow_fired = w.follow_fired;
+        i->live = i->seen = w.live;
+        i->deck = w.deck;
+        i->together = w.together; i->chain = w.chain; i->follows = w.follows; i->current = w.current;
+        i->overlap = w.overlap; i->stop_fade = w.stop_fade; i->stop_fade_start = w.stop_fade_start;
+        i->stop_from_db = w.stop_from_db; i->stop_from_opacity = w.stop_from_opacity; i->duck_db = w.duck_db;
+        i->child_ended = w.child_ended; i->replaced = w.replaced; i->media_ended = w.media_ended;
+        i->fades.clear();
+        for (const auto& [serial, from] : w.fades) i->fades.push_back({serial, from});
+        i->state = w.state;
+        const bool film = (i->cue->type == CueType::Video || i->cue->type == CueType::Image || i->cue->type == CueType::Ndi) && mine_(*i->cue);
+        if (film && w.seeking >= 0 && !jumped) {
+            if (auto& p = ahead_[i->serial]; !p || std::abs(p->from - w.seeking) > 0.001) {
+                p = std::make_shared<Prepared>(*i->cue);
+                p->sound = false;
+                p->from = w.seeking;
+                std::thread([p = p, copy = *i->cue] { load(copy, *p); }).detach();
+            }
+        }
+        // Efter en spolning visas den gamla bilden kvar tills den nya platsen är inläst.
+        if (w.state != RunState::PreWait && film && ((!i->video && !i->ndi && !joining_.count(i->serial) && t >= i->try_after) || jumped)) {
+            const double e = (w.state == RunState::Paused ? w.paused_at : t) - w.action_start - w.paused_total;
+            const auto ready = prepared_.find(i->cue->id);
+            const auto ahead = ahead_.find(i->serial);
+            if (jumped && ahead != ahead_.end() && ahead->second->from <= e + 0.1 && e - ahead->second->from < 1) {
+                joining_[i->serial] = ahead->second;
+                ahead_.erase(ahead);
+            } else if (!jumped && e < 0.3 && ready != prepared_.end() && ready->second->matches(*i->cue)) {
+                joining_[i->serial] = ready->second;
+                prepared_.erase(ready);
+            } else {
+                // Mitt i: läs in en plats strax framför, och gå in när klockan är där.
+                auto p = std::make_shared<Prepared>(*i->cue);
+                p->sound = false;
+                p->from = i->cue->type != CueType::Video || e < 0.3 ? 0 : w.state == RunState::Paused ? e : e + lead_;
+                p->asked = t;
+                joining_[i->serial] = p;
+                std::thread([p, copy = *i->cue] { load(copy, *p); }).detach();
+            }
+            i->jumps = w.jumps;
+        }
+        if (const auto j = joining_.find(i->serial); j != joining_.end() && j->second->done) {
+            const auto p = j->second;
+            if (!p->error.empty()) {
+                // Filen kan vara på väg från huvuddatorn. Då går cuen in så fort den har kommit fram.
+                std::error_code ec;
+                if (i->try_after <= 0 && std::filesystem::exists(std::filesystem::u8path(i->cue->file), ec)) report(media::utf8_filename(i->cue->file) + ": " + p->error);
+                i->try_after = t + 0.5;
+                joining_.erase(j);
+            }
+            else if (!p->video || p->video->ready() || p->from <= 0) {
+                if (p->asked > 0) lead_ = std::clamp((t - p->asked) * 1.3 + 0.05, 0.1, 2.0);
+                i->video = p->video;
+                i->ndi = p->ndi;
+                i->show_paused = w.state == RunState::Paused;
+                i->action_start = w.action_start;
+                i->paused_total = w.paused_total;
+                joining_.erase(j);
+            }
+        }
+        if (!i->video || !joining_.count(i->serial)) { i->action_start = w.action_start; i->paused_total = w.paused_total; }
+        next.push_back(i);
+    }
+    for (const auto& r : running_) if (std::find(next.begin(), next.end(), r) == next.end()) { joining_.erase(r->serial); ahead_.erase(r->serial); finish(r, false); }
+    running_ = std::move(next);
+
+    for (const auto& i : running_) {
+        if (i->state == RunState::PreWait) continue;
+        const double e = i->elapsed(t);
+        if (i->video && (i->state == RunState::Running || i->show_paused))
+            if (auto f = i->video->frame_at(e)) { i->pending_frame = std::move(f); i->show_paused = false; }
+        if (i->ndi && i->state == RunState::Running) if (auto f = i->ndi->frame()) i->pending_frame = std::move(f);
+    }
+    if (shapes_->news.exchange(false)) prepare_ = true;
+    if (prepare_) prepare_around_playhead();
+}
+
 void Engine::update() {
+    if (following()) { update_mirror(); mixer_.remove_finished(); return; }
     const double t = now();
     mixer_.master_gain = float(db_to_gain(ws_.settings.master_db));
     // Schemalagda fortsättningar
@@ -910,6 +1358,7 @@ void Engine::update() {
         }
     }
     run_jumps();
+    bring_media();
     update_ducking(t);
     for (size_t k = 0; k < running_.size(); ++k) {
         InstancePtr i = running_[k];
@@ -949,7 +1398,7 @@ void Engine::update() {
                 for (const auto& r : running_) {
                     const auto g = by_serial(r->parent_group);
                     auto has = [&](uint64_t serial) { return std::any_of(i->fades.begin(), i->fades.end(), [&](const auto& f) { return f.serial == serial; }); };
-                    if (g && g->cue->group_mode == GroupMode::Playlist && r != i && has(g->serial) && !has(r->serial)) i->fades.push_back({r->serial, r->live});
+                    if (g && g->cue->runs_itself() && r != i && has(g->serial) && !has(r->serial)) i->fades.push_back({r->serial, r->live});
                 }
                 for (const auto& f : i->fades) {
                     const auto r = by_serial(f.serial);
@@ -989,18 +1438,18 @@ void Engine::update() {
                 } else if (e >= c.wait_time) finish(i, true);
                 break;
             case CueType::Audio:
-                if (!stay && (!i->voice || i->voice->done)) finish(i, true);
+                if (!stay && !i->arriving && (!i->voice || i->voice->done)) finish(i, true);
                 break;
             case CueType::Video: {
                 if (i->video) {
                     if (auto f = i->video->frame_at(e)) i->pending_frame = std::move(f);
-                    const bool audio_done = !i->voice || i->voice->done;
+                    const bool audio_done = !i->arriving && (!i->voice || i->voice->done);
                     if (!i->media_ended && i->video->finished(e) && audio_done && !stay) {
                         i->media_ended = true;
                         if (c.hold_last_frame && i->still <= 0) continue_after(i); // bilden står kvar, men kedjan går vidare
                         else finish(i, true);
                     }
-                } else {
+                } else if (!i->arriving) {
                     finish(i, true);
                 }
                 break;
@@ -1017,7 +1466,7 @@ void Engine::update() {
                 if (!stay && i->action_length() > 0 && e >= i->action_length()) finish(i, true);
                 break;
             case CueType::Group: {
-                if (c.group_mode == GroupMode::Playlist) { run_playlist(i, t); break; }
+                if (c.runs_itself()) { run_playlist(i, t); break; }
                 bool any = std::any_of(scheduled_.begin(), scheduled_.end(), [&](const Scheduled& s) { return s.parent == i->serial; });
                 for (auto& r : running_) if (r->parent_group == i->serial && r->state != RunState::Done) any = true;
                 if (any || e <= 0) break;
@@ -1033,6 +1482,7 @@ void Engine::update() {
             case CueType::List: finish(i, false); break;
         }
     }
+    if (shapes_->news.exchange(false)) prepare_ = true;     // nu kan nästa bild ha fått sällskap
     if (prepare_) prepare_around_playhead();
     // Rensa färdiga instanser. Bilden släpps av renderaren när instansen försvinner.
     running_.erase(std::remove_if(running_.begin(), running_.end(), [](const InstancePtr& i) { return i->state == RunState::Done; }), running_.end());

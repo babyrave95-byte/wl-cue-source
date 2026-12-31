@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 
 namespace show {
 
@@ -108,6 +109,19 @@ const std::vector<FrameRate>& frame_rates() {
 FrameRate frame_rate(const std::string& name) {
     for (const auto& r : frame_rates()) if (name == r.name) return r;
     return {"50", 50, 1};
+}
+
+bool same_file(const std::string& a, const std::string& b) {
+    if (a == b) return true;
+    if (a.empty() || b.empty()) return false;
+    auto plain = [](const std::string& s) {
+        std::string p = std::filesystem::u8path(s).lexically_normal().generic_u8string();
+#if defined(_WIN32)
+        for (char& c : p) if (c >= 'A' && c <= 'Z') c = char(c + 32);
+#endif
+        return p;
+    };
+    return plain(a) == plain(b);
 }
 
 double db_to_gain(double db) { return db <= -60.0 ? 0.0 : std::pow(10.0, db / 20.0); }

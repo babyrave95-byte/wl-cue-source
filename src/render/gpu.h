@@ -22,6 +22,8 @@ struct Picture {
     GLsizeiptr upload_cap[4][3] = {};    // allokerad storlek per buffert (växer bara)
     GLuint wlc1_buf[3] = {}, wlc1_tex[3][2] = {};
     GLsizeiptr wlc1_cap[3] = {};
+    GLuint wlc1_own = 0, wlc1_own_tex[2] = {};      // i kortets eget minne, för bilder som redan är mappade
+    GLsizeiptr wlc1_own_cap = 0;
     GLsync fence[3] = {};                // grafikkortet är klart med buffertarna i den här omgången
     unsigned turn = 0;
     // Mellan begin_upload och end_upload
@@ -33,6 +35,9 @@ struct Picture {
     int depth = 8;
     bool has_alpha = false, premultiplied = false, full_range = false, chroma_left = false;
     AVColorSpace matrix = AVCOL_SPC_BT709;
+    int turn_right = 0;                  // kvarts varv medurs när den ritas
+    int shown_width() const { return turn_right & 1 ? height : width; }      // måtten som den syns i
+    int shown_height() const { return turn_right & 1 ? width : height; }
     int planes = 0;
     bool valid = false;
     uint64_t upload_bytes = 0;           // totalt uppladdat (för prestandarutan)
@@ -44,6 +49,12 @@ struct Picture {
     void begin_upload(const media::VideoFrame& f, std::vector<UploadCopy>& copies);
     void end_upload(const media::VideoFrame& f);
     void upload(const media::VideoFrame& f);   // båda stegen direkt
+    // Stillbild med förminskningar, ungefär 'budget' byte åt gången så att utgången inte rycker. true = hela är framme.
+    // Samma bild måste ges varje gång tills den är klar.
+    bool feed(const media::VideoFrame& f, size_t budget);
+    size_t feed_plane = 0, feed_level = 0;
+    int feed_row = 0;
+    void describe(const media::VideoFrame& f);
     // RGBA-bild från processorn (text).
     void upload_rgba(const uint8_t* rgba, int w, int h);
     void release();
@@ -54,6 +65,7 @@ struct Quad {
     float opacity = 1.0f;
     float rotation = 0.0f;               // grader
     bool flip_y = false;
+    bool soft = false;                   // jämn kant, så att en bild som rör sig långsamt inte hackar i kanterna
 };
 
 class Painter {
@@ -83,7 +95,7 @@ private:
     GLint u_map_[3] = {-1, -1, -1}, u_src_ = -1, u_blend_ = -1, u_look_ = -1;
     GLint u_straight_ = -1;
     GLuint prog_ = 0, vao_ = 0, vbo_ = 0, white_ = 0;
-    GLint u_mode_ = -1, u_alpha_ = -1, u_scale_ = -1, u_shift_ = -1, u_range_ = -1, u_k_ = -1, u_opacity_ = -1, u_color_ = -1, u_premult_ = -1;
+    GLint u_mode_ = -1, u_alpha_ = -1, u_scale_ = -1, u_shift_ = -1, u_range_ = -1, u_k_ = -1, u_opacity_ = -1, u_color_ = -1, u_premult_ = -1, u_soft_ = -1;
 };
 
 // WLC1-avkodaren på grafikkortet, delad av alla bilder.

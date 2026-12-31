@@ -5,11 +5,13 @@
 
 extern "C" {
 #include <libavformat/avformat.h>
+#include <libavutil/display.h>
 #include <libavutil/pixdesc.h>
 }
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -109,6 +111,43 @@ static MediaInfo probe_wlc2(const std::string& path) {
     return info;
 }
 
+int quarter_turns(const int32_t* matrix) {
+    const double angle = av_display_rotation_get(matrix);      // grader moturs
+    return std::isnan(angle) ? 0 : int((std::lround(-angle / 90.0) % 4 + 4) % 4);
+}
+
+// Hur kameran hölls står i JPEG-filens Exif-del, som ligger först i filen.
+static int jpeg_turn(const std::string& path) {
+    std::ifstream f(to_path(path), std::ios::binary);
+    uint8_t h[4] = {};
+    if (!f.read(reinterpret_cast<char*>(h), 2) || h[0] != 0xFF || h[1] != 0xD8) return 0;
+    while (f.read(reinterpret_cast<char*>(h), 4) && h[0] == 0xFF && h[1] != 0xDA) {
+        const int size = (h[2] << 8 | h[3]) - 2;
+        if (size < 0) return 0;
+        if (h[1] != 0xE1) { f.seekg(size, std::ios::cur); continue; }
+        std::string d(size_t(size), '\0');
+        if (!f.read(d.data(), size)) return 0;
+        if (size < 14 || d.compare(0, 6, std::string("Exif\0\0", 6)) != 0) continue;
+        const bool little = d[6] == 'I';
+        auto num = [&](size_t at, int bytes) {
+            uint32_t v = 0;
+            for (int k = 0; k < bytes; ++k) {
+                const size_t p = 6 + at + size_t(little ? bytes - 1 - k : k);
+                v = v << 8 | (p < d.size() ? uint8_t(d[p]) : 0u);
+            }
+            return v;
+        };
+        const size_t dir = num(4, 4);
+        for (uint32_t k = 0, n = num(dir, 2); k < n && dir + 2 + k * 12 + 12 <= d.size(); ++k) {
+            const size_t at = dir + 2 + size_t(k) * 12;
+            if (num(at, 2) != 0x0112) continue;
+            switch (num(at + 8, 2)) { case 3: case 4: return 2; case 5: case 6: return 1; case 7: case 8: return 3; default: return 0; }
+        }
+        return 0;
+    }
+    return 0;
+}
+
 MediaInfo probe(const std::string& path) {
     if (is_wlc2_file(path)) return probe_wlc2(path);
     MediaInfo info;
@@ -153,6 +192,10 @@ MediaInfo probe(const std::string& path) {
         const bool still = image_demuxer || st->nb_frames == 1 || (info.duration <= 0 && info.audio_tracks == 0);
         info.kind = still ? FileKind::Image : FileKind::Video;
         if (still) info.duration = 0;
+        if (const AVPacketSideData* sd = av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+            sd && sd->size >= 9 * sizeof(int32_t)) info.turn = quarter_turns(reinterpret_cast<const int32_t*>(sd->data));
+        else if (still && par->codec_id == AV_CODEC_ID_MJPEG) info.turn = jpeg_turn(path);
+        if (info.turn & 1) std::swap(info.width, info.height);
     } else if (info.audio_tracks) {
         info.kind = FileKind::Audio;
         const AVStream* st = nullptr;

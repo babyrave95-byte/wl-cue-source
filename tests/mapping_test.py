@@ -10,6 +10,9 @@ Skärmen har också en fördröjning, så att bilden som granskas har gått den 
 import json, os, subprocess, sys
 
 app, folder = sys.argv[1], sys.argv[2]
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")            # tyst, och på Mac utan att ta fokus från den som arbetar
+os.environ.setdefault("SDL_MAC_BACKGROUND_APP", "1")
+os.environ.setdefault("WLCUE_HIDDEN", "1")
 os.makedirs(folder, exist_ok=True)
 picture = os.path.abspath(os.path.join(folder, "picture.ppm"))
 with open(picture, "wb") as f:

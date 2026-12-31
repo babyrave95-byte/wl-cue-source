@@ -48,8 +48,15 @@ Programmet är inte signerat, så Windows kan visa en blå varningsruta första 
 - **Väntetider:** *pre-wait* fördröjer starten. *Auto-continue* startar nästa cue (efter post-wait) när den här startar.
   *Auto-follow* startar nästa cue när den här är klar. Med minus i post-wait, till exempel -3, startar den 3 sekunder innan den här är slut.
   Kolumnerna Pre och Post syns bara när någon cue i listan använder dem.
-- **Grupper** har fem lägen (fliken **Group**): starta första cuen och öppna gruppen (förvalt), starta första cuen och gå förbi, allt samtidigt,
-  spellista (med egen övergångstid, och loop om man vill) eller en slumpvald cue.
+- **Grupper** har sex lägen (fliken **Group**): starta första cuen och öppna gruppen (förvalt), starta första cuen och gå förbi, allt samtidigt,
+  spellista (med egen övergångstid, och loop om man vill), en slumpvald cue eller ett **bildspel**.
+- **Bildspel:** visar gruppens bilder och filmer en i taget, i listans ordning eller slumpad (ny ordning varje varv). Bilderna anpassas till utgångens
+  format och zoomar sakta in eller ut. *Automatic* fyller ut kanterna när högst en femtedel av bilden försvinner, annars visas hela bilden med luft runt om.
+  Två stående bilder visas bredvid varandra (på en stående utgång två liggande ovanpå varandra). I listans ordning måste de ligga intill varandra.
+  Filmer spelas hela och står still. Ljud-cuer i gruppen hoppas över: lägg musiken och bildspelet i en grupp som startar allt samtidigt.
+- **Kopiera och klistra in:** Ctrl+C och Ctrl+V på markerade cuer eller hela grupper, även till en annan lista eller en annan visning. Kopiorna får egna
+  nummer och inga triggers. En fade som kopieras tillsammans med sitt mål gäller kopian av målet.
+- **Bilder och filmer från mobiler** vänds som filen säger. Filmer som är vridna så frågas det inte om WLC1 för, eftersom vridningen försvinner då.
 - **Fade** ändrar nivå och/eller opacitet på en cue, en grupp eller en hel lista, och kan stoppa den när den är klar.
   **Advanced** tonar även skala, position, rotation och panorering.
 - **Stopp** och **Vänta** kan också gälla en grupp eller en lista. Vänta räknar en tid, eller väntar tills målet har spelat klart.
@@ -62,9 +69,13 @@ Programmet är inte signerat, så Windows kan visa en blå varningsruta första 
 - **Förberedelse:** cuen i standby och nästa öppnas och börjar avkodas i förväg, så att GO startar direkt.
 - **Prestandarutan:** knappen längst ner till höger (eller Ctrl+Shift+P) visar bildfrekvens, bildtider, tappade bilder,
   diskläsning, data till grafikkortet, processor, grafikkortets belastning och minne, arbetsminne och ljudets avbrott.
+- **Hur många filmer klarar datorn?** Prestandarutan visar ungefär hur många WLC1-filmer i 4K50 som går samtidigt, till exempel "5 to 8": den låga siffran
+  för korniga bilder, den höga för rena. Det mäts i bakgrunden de första sekunderna efter start, mot disken där visningens filmer ligger, och sparas i en vecka.
+  Mätningen avbryts om du startar en cue. *Again* mäter om.
 - **Konvertering till WLC1:** när du drar in en film som inte redan är WLC1 eller HAP frågar WL Cue om den ska konverteras, och visar hur lång tid
-  det tar och hur stor filen blir. Tiden mäts på din dator med början av filmen. Se nedan.
+  det tar, hur stor filen är och hur stor den nya blir. Tiden mäts på din dator med början av filmen. Se nedan.
 - **Nedräkning i WL Timer:** WL Timer kan visa hur lång tid som är kvar av cuen. Se nedan.
+- **Flera datorer i synk:** en huvuddator och följare som spelar samma visning på sina egna skärmar. Visningen och filerna skickas ut av sig själva. Se nedan.
 - **Companion:** styr WL Cue från en Stream Deck med vår egen modul. Se nedan.
 - **Ångra** (Ctrl+Z), **spara** (Ctrl+S). Arbetsfilen (`.wlcue`) är läsbar JSON. Mediefiler i samma mapp sparas med relativa sökvägar,
   så att hela mappen kan flyttas till en annan dator.
@@ -156,6 +167,30 @@ WL Cue svarar på samma frågor som QLab 5, så WL Timer (0.2.0 eller senare) be
 - WL Timer följer video- och ljud-cuer från början. Stillbilder och NDI med bestämd längd räknas som video. Cuer i oändlig slinga räknas inte ner.
 - Länken kan bara läsas. Den kan inte starta, stoppa eller ändra något. Den har inget lösenord.
 
+## Flera datorer i samma visning
+
+1. På datorn där du bygger och kör visningen: öppna **Window > Computers** och välj **Main computer**.
+2. På de andra: öppna samma fönster, välj **Follow another computer** och tryck på huvuddatorns namn. Hittas den inte skriver du in adressen som huvuddatorn visar.
+3. Tryck **Allow** på huvuddatorn. Det behövs bara första gången. Först då skickas visningen och filerna.
+4. Välj på varje följare vilka utgångar den ska visa och på vilka skärmar, i **Window > Outputs**. Det sparas på den datorn. Stäng av **Enabled** på huvuddatorn för de utgångar som bara andra datorer ska visa.
+
+- Allt ändras och startas på huvuddatorn: GO, stopp, paus, spolning och *Live on screens* gäller alla. En dator som kommer in mitt i en cue går in på rätt ställe.
+- En stor bild över flera datorer: gör en virtuell utgång, och låt varje dator visa de utgångar som är dess egna.
+- Följare spelar inget ljud. Försvinner huvuddatorn spelar de klart det som redan är igång, men inget nytt startar.
+- **Reservdator:** kryssa i **Backup** för en av följarna på huvuddatorn. Försvinner huvuddatorn trycker du på **Take over now** i samma fönster på reservdatorn. Visningen går vidare
+  där den är, med ljud, och de andra datorerna följer reservdatorn. Ljudet är borta en kort stund medan det läses in. Lever huvuddatorn frågar knappen en gång till, och huvuddatorn
+  börjar då följa den nya. Osparade ändringar sparas först i mappen för filerna. Den gamla huvuddatorn blir reserv av sig själv, så att den kan ta tillbaka visningen. Reservdatorn behöver egna sladdar till skärmar och ljud, till exempel genom en bildväxlare.
+- **Extra dator:** kryssa i **May edit** för en av följarna på huvuddatorn. I **Window > Computers** på den extra datorn väljer du sedan:
+  - **Run the show:** GO, stopp och alla ändringar sker direkt på huvuddatorn.
+  - **Prepare without showing:** du arbetar i en egen kopia och kan provspela med ljud. Inget syns förrän du trycker **Send … changes**. Ändras visningen på huvuddatorn
+    under tiden trycker du **Get the changes**, och det du har förberett finns kvar. Stängs programmet ligger det förberedda kvar till nästa gång.
+  - Nya filer skickas till huvuddatorn först, och sedan läggs cuerna in. Har två ändrat samma sak på samma cue gäller den som kom sist. Ctrl+Z på huvuddatorn tar bort det som skickades.
+  - En dator som är Backup kan styra, men inte förbereda.
+- Alla datorer måste ha samma version av WL Cue.
+- Filerna hamnar i `Movies/WL Cue` på Mac och `Videos\WL Cue` på Windows. En avbruten fil fortsätter där den slutade. Medan något spelar skickas filer långsamt.
+- Använd nätverkskabel, inte wifi. Porten är 4880 (TCP och UDP), och brandväggen på huvuddatorn måste släppa in WL Cue. Visningen skickas inte krypterad, så använd ett nät du litar på.
+- Skärmar på olika datorer byter inte bild i exakt samma ögonblick utan genlock. Det kan skilja upp till en bildruta.
+
 ## Companion och Stream Deck
 
 WL Cue har en egen modul för [Bitfocus Companion](https://bitfocus.io/companion) (4.0 eller senare): GO, standby, stopp, paus, tid kvar,
@@ -194,6 +229,7 @@ På Mac är det Cmd i stället för Ctrl, och Option i stället för Alt. Samma 
 | Ctrl+0 | Ny NDI-cue |
 | Ctrl+Vänster / Ctrl+Höger | Föregående / nästa cuelista |
 | Skift+klick / Ctrl+klick / Ctrl+A | Markera flera / en till / alla |
+| Ctrl+C / Ctrl+V | Kopiera / klistra in cuer |
 | Ctrl+D / Ctrl+G / Del | Duplicera / lägg i grupp / ta bort |
 | Ctrl+L | Utgångar live på skärmarna |
 | Ctrl+Shift+P | Prestandarutan |
@@ -223,6 +259,9 @@ skriver mätvärden varje sekund och avslutar med kod 0 om allt spelade utan fel
 nedräkningen, och med `WLTIMER_SRC=<wl-timer>/src/main` även mot WL Timers egen kod.
 
 `python3 tests/mapping_test.py "WL Cue" <tom mapp>` fotograferar en virtuell utgång.
+`python3 tests/sync_test.py "WL Cue" <tom mapp>` kör en huvuddator och tre följare på samma dator och mäter skillnaden.
+`python3 tests/wall_test.py "WL Cue" <tom mapp>` delar en stor bild på två datorer med överlapp och kontrollerar att ljuset går ihop.
+`python3 tests/takeover_test.py "WL Cue" <tom mapp> ffmpeg [alive]` låter en reservdator ta över mitt i en film.
 `python3 tests/crossfade_test.py "WL Cue" <tom mapp>` fotograferar en övergång mitt i och kontrollerar färgerna.
 `--selftest <visning> --seconds <s> --script <fil>` styr mus och tangenter från en fil, för att prova gränssnittet (se `App::Step` i `src/app.h`).
 

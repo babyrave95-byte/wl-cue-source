@@ -186,7 +186,7 @@ static void run(App& app, const std::string& cmd, const json& a, Clock::time_poi
         const bool on = on_off(a, c->armed);
         if (on != c->armed) { app.checkpoint(); c->armed = on; eng.prepare_around_playhead(); }
     }
-    else if (cmd == "live") app.outputs.set_live(on_off(a, app.outputs.live()));
+    else if (cmd == "live") app.set_live(on_off(a, app.outputs.live()));
     else if (cmd == "test") {
         const double n = number(a, "output");
         if (n < 1 || n > double(app.ws.outputs.size())) throw std::runtime_error("There is no output " + std::to_string(int(std::clamp(n, -1e6, 1e6))));
