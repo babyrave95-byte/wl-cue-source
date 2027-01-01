@@ -1,5 +1,6 @@
 #include "render/cards.h"
 #include <map>
+#include "crash_log.h"
 #include "ui/ui.h"
 #include "app.h"
 #include "io/decklink.h"
@@ -2341,6 +2342,8 @@ void draw_menu(App& app) {
         }
         ImGui::MenuItem("Performance", keys("Ctrl+Shift+P"), &app.perf_open);
         ImGui::Separator();
+        if (ImGui::MenuItem("Show log")) crashlog::show();
+        tooltip("A text file with what has happened, for finding out why something went wrong");
         ImGui::MenuItem("About WL Cue", nullptr, &app.about_window);
         ImGui::EndMenu();
     }
@@ -2417,6 +2420,26 @@ void handle_keys(App& app) {
         for (int k = 0; k < 9; ++k) if (pressed(ImGuiKey(ImGuiKey_1 + k))) app.add_cue(keys[k]);
         if (pressed(ImGuiKey_0)) app.add_cue(CueType::Ndi);
     }
+}
+
+// Stängdes programmet oväntat förra gången? En liten ruta i hörnet, som aldrig tar tangentbordet: mellanslag ska vara GO.
+void draw_last_time(App& app) {
+    if (crashlog::last_time().empty()) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float s = app.ui_scale;
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 12 * s, vp->WorkPos.y + vp->WorkSize.y - 44 * s), ImGuiCond_Always, ImVec2(0, 1));
+    ImGui::SetNextWindowSize(ImVec2(380 * s, 0));
+    if (ImGui::Begin("WL Cue closed unexpectedly last time", nullptr, ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
+                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing)) {
+        ImGui::TextWrapped("%s", crashlog::last_time().c_str());
+        ImGui::Spacing();
+        bool close = false;
+        if (ImGui::Button("Show log", ImVec2(110 * s, 0))) { crashlog::show(); close = true; }
+        ImGui::SameLine();
+        if (ImGui::Button("Close", ImVec2(110 * s, 0))) close = true;
+        if (close) crashlog::dismiss();
+    }
+    ImGui::End();
 }
 
 void draw_confirm(App& app) {
@@ -2501,6 +2524,7 @@ void draw(App& app) {
     draw_convert_quit(app);
     draw_about(app);
     draw_perf(app, corner);
+    draw_last_time(app);
     draw_confirm(app);
     handle_keys(app);
     app.update_title();

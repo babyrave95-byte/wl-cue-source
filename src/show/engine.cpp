@@ -581,6 +581,7 @@ void Engine::begin_action(const InstancePtr& i) {
     const Cue& c = *i->cue;
     i->state = RunState::Running;
     i->action_start = now();
+    std::clog << "Cue " << (c.number.empty() ? "#" + std::to_string(c.id) : c.number) << " starts" << (c.file.empty() ? "" : ": " + c.file) << "\n";    // till loggen
     switch (c.type) {
         case CueType::Audio:
         case CueType::Video:

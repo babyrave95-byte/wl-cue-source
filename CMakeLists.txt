@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 # Versionen står bara här. Programmet, .exe-filens egenskaper och zip-filens namn hämtar den härifrån,
 # och paketeringen stannar om website/info.json har en annan version.
-project(WLCue VERSION 0.11.0 LANGUAGES C CXX)
+project(WLCue VERSION 0.11.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -113,6 +113,7 @@ target_link_libraries(wlcue-transcode PUBLIC wlcue-codec)
 add_executable(wlcue
     src/main.cpp
     src/app.cpp
+    src/crash_log.cpp
     src/triggers.cpp
     src/media/video_source.cpp
     src/media/unpack.cpp
@@ -190,6 +191,7 @@ elseif(APPLE)
         "-framework CoreFoundation" "-framework IOKit")
 else()
     target_link_libraries(wlcue PRIVATE GL ${CMAKE_DL_LIBS})
+    set_target_properties(wlcue PROPERTIES ENABLE_EXPORTS TRUE) # namn på funktionerna i loggen efter en krasch
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_sources(wlcue PRIVATE third_party/decklink/linux/DeckLinkAPIDispatch.cpp)
     endif()
@@ -211,6 +213,18 @@ add_executable(wlcue-model-test
 target_include_directories(wlcue-model-test PRIVATE src ${json_SOURCE_DIR}/include)
 enable_testing()
 add_test(NAME wlcue-model-test COMMAND wlcue-model-test)
+
+# Test av loggen: programmet kraschar på sex sätt och läser vad som står i loggen nästa gång.
+add_executable(wlcue-crash-log-test tests/crash_log_test.cpp src/crash_log.cpp)
+target_include_directories(wlcue-crash-log-test PRIVATE src)
+target_link_libraries(wlcue-crash-log-test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+if(APPLE)
+    target_link_libraries(wlcue-crash-log-test PRIVATE "-framework CoreFoundation")
+endif()
+if(WIN32)
+    target_link_libraries(wlcue-crash-log-test PRIVATE shell32 psapi)
+endif()
+add_test(NAME wlcue-crash-log-test COMMAND wlcue-crash-log-test)
 
 # Test av motorn: övergångar, lager, triggers och stopp. Mixern går utan ljudkort, på systemtiden.
 add_executable(wlcue-engine-test

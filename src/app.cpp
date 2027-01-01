@@ -1,6 +1,7 @@
 #include "app.h"
 #include "render/mapped_memory.h"
 #include "computer_settings.h"
+#include "crash_log.h"
 #include "convert/process.h"
 #include "media/probe.h"
 #include "render/gl_api.h"
@@ -37,6 +38,7 @@ double App::now() const { return engine ? engine->now() : 0.0; }
 
 void App::set_status(const std::string& s) {
     status = s;
+    crashlog::info("Told the user: " + s);
     status_time = now();
 }
 
@@ -119,6 +121,13 @@ bool App::init(int argc, char** argv) {
     if (const char* v = reinterpret_cast<const char*>(glGetString(GL_VERSION))) gl_version = v;
     perf.snap.gpu_name = gl_renderer;
     perf.snap.gl_version = gl_version;
+    crashlog::info("Graphics: " + gl_renderer + ", OpenGL " + gl_version);
+    for (int i = 0; i < SDL_GetNumVideoDisplays(); ++i) {
+        SDL_DisplayMode m{};
+        const char* name = SDL_GetDisplayName(i);
+        SDL_GetCurrentDisplayMode(i, &m);
+        crashlog::info("Screen " + std::to_string(i + 1) + ": " + (name ? name : "") + " " + std::to_string(m.w) + "x" + std::to_string(m.h) + " " + std::to_string(m.refresh_rate) + " Hz");
+    }
     presenter = std::make_unique<render::WindowPresenter>();
 
     float ddpi = 96.0f;
@@ -770,6 +779,7 @@ void App::run() {
     double next_selftest_go = 0.5;
     while (running) {
         const auto frame_start = Clock::now();
+        crashlog::alive();
         SDL_Event e;
         std::vector<std::string> dropped_files;             // flera filer på en gång blir en ändring och en fråga
         while (SDL_PollEvent(&e)) {
@@ -811,6 +821,8 @@ void App::run() {
             else running = false;
         }
 
+        crashlog::state("Show", ws.path.empty() ? "not saved in a file" : ws.path);
+        crashlog::state("Outputs on screens", outputs.live() ? "on" : "off");
         remote.update(*this);
         update_midi();
         update_clock();
